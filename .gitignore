@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+build/
+dist/
+*.spec
+*.exe
+*.log
+
+.kilo*
+.kilorules
+.agents/
+.cursor/
+skills/
+TODO.md
