@@ -163,9 +163,12 @@ class TrayIcon(QSystemTrayIcon):
         self._download_active = active
         self._download_text = text
         if active:
-            self.setToolTip(f"TimerOFF — {text or 'Жду загрузку'}")
+            self.setToolTip(f"TimerOFF — {text or self._download_fallback_text()}")
         elif not self._active:
             self.refresh_idle_status()
+
+    def _download_fallback_text(self) -> str:
+        return "Жду выгрузку" if self._config.download_direction == "out" else "Жду загрузку"
 
     # --- Динамика ----------------------------------------------------------
     def _on_started(self, seconds: int) -> None:
@@ -198,12 +201,16 @@ class TrayIcon(QSystemTrayIcon):
             return
         if not self._config.afk_enabled:
             if self._download_active:
-                self.setToolTip(f"TimerOFF — {self._download_text or 'Жду загрузку'}")
+                self.setToolTip(
+                    f"TimerOFF — {self._download_text or self._download_fallback_text()}"
+                )
             else:
                 self.setToolTip("TimerOFF — не активен")
             return
         if self._download_active:
-            self.setToolTip(f"TimerOFF — {self._download_text or 'Жду загрузку'}")
+            self.setToolTip(
+                f"TimerOFF — {self._download_text or self._download_fallback_text()}"
+            )
             return
         mode = AFK_MODE_WORDS.get(self._config.afk_mode, "Сон")
         self.setToolTip(

@@ -102,7 +102,10 @@ class Config:
         self.afk_mode: ActionMode = ActionMode.SLEEP
         self.afk_ignore_media: bool = True
         self.download_quiet_minutes: int = 5
-        self.download_quiet_speed_mb: float = 0.3
+        self.download_quiet_speed_mb: float = 0.5
+        self.download_direction: str = "in"
+        self.download_sustain_seconds: int = 15
+        self.download_wait_limit_minutes: int = 0
         self.remote_enabled: bool = False
         self.remote_port: int = 8765
         self.remote_token: str = ""
@@ -176,7 +179,15 @@ class Config:
         self.afk_ignore_media = bool(data.get("afk_ignore_media", True))
         self.download_quiet_minutes = _clamp(data.get("download_quiet_minutes"), 1, 60, 5)
         self.download_quiet_speed_mb = _clamp_float(
-            data.get("download_quiet_speed_mb"), 0.05, 50.0, 0.3
+            data.get("download_quiet_speed_mb"), 0.05, 50.0, 0.5
+        )
+        direction_raw = data.get("download_direction", "in")
+        self.download_direction = direction_raw if direction_raw in ("in", "out") else "in"
+        sustain_raw = _clamp(data.get("download_sustain_seconds"), 0, 3600, 15)
+        self.download_sustain_seconds = sustain_raw if sustain_raw in (10, 15, 30) else 15
+        wait_limit_raw = _clamp(data.get("download_wait_limit_minutes"), 0, 360, 0)
+        self.download_wait_limit_minutes = (
+            wait_limit_raw if wait_limit_raw in (0, 120, 240, 360) else 0
         )
         self.remote_enabled = bool(data.get("remote_enabled", False))
         self.remote_port = _clamp(data.get("remote_port"), 1024, 65535, 8765)
@@ -212,6 +223,9 @@ class Config:
             "afk_ignore_media": self.afk_ignore_media,
             "download_quiet_minutes": self.download_quiet_minutes,
             "download_quiet_speed_mb": self.download_quiet_speed_mb,
+            "download_direction": self.download_direction,
+            "download_sustain_seconds": self.download_sustain_seconds,
+            "download_wait_limit_minutes": self.download_wait_limit_minutes,
             "remote_enabled": self.remote_enabled,
             "remote_port": self.remote_port,
             "remote_token": self.remote_token,
@@ -267,7 +281,10 @@ class Config:
         self.afk_mode = ActionMode.SLEEP
         self.afk_ignore_media = True
         self.download_quiet_minutes = 5
-        self.download_quiet_speed_mb = 0.3
+        self.download_quiet_speed_mb = 0.5
+        self.download_direction = "in"
+        self.download_sustain_seconds = 15
+        self.download_wait_limit_minutes = 0
         self.remote_enabled = False
         self.remote_port = 8765
         self.remote_token = _generate_token()
@@ -284,6 +301,9 @@ class Config:
                                            "afk_minutes", "afk_mode", "afk_ignore_media",
                                            "download_quiet_minutes",
                                            "download_quiet_speed_mb",
+                                           "download_direction",
+                                           "download_sustain_seconds",
+                                           "download_wait_limit_minutes",
                                            "remote_enabled", "remote_port",
                                            "remote_token"))
 

@@ -542,6 +542,56 @@ QLabel#minutesUnit {
     padding-left: 1px;
 }
 
+QLineEdit#speedField {
+    background-color: $SURFACE;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 8px;
+    color: $TEXT;
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 0 2px;
+    selection-background-color: $ACCENT;
+    selection-color: #FFFFFF;
+}
+
+QLineEdit#speedField:hover {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+QLineEdit#speedField:focus {
+    border: 1px solid $ACCENT_SOFT;
+    background-color: $SURFACE_ACTIVE;
+}
+
+QPushButton#speedStep {
+    background-color: $SURFACE;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 8px;
+    color: $TEXT_MUTED;
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 16px;
+    font-weight: 500;
+    padding: 0;
+}
+
+QPushButton#speedStep:hover {
+    background-color: $SURFACE_ACTIVE;
+    color: $TEXT;
+}
+
+QPushButton#speedStep:pressed {
+    background-color: $SURFACE_ACTIVE;
+    color: $ACCENT;
+}
+
+QLabel#speedUnit {
+    color: $TEXT_DIM;
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 11px;
+    padding-left: 1px;
+}
+
 QFrame#hotkeyRecorder {
     background-color: $SURFACE;
     border: 1px solid rgba(255, 255, 255, 0.06);
@@ -624,6 +674,13 @@ QLabel#downloadStatus[active="true"] {
 }
 
 QLabel#downloadHint {
+    color: $TEXT_DIM;
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 10px;
+    padding: 0 2px 2px 2px;
+}
+
+QLabel#downloadDisclaimer {
     color: $TEXT_DIM;
     font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
     font-size: 10px;

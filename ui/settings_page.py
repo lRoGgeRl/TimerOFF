@@ -21,8 +21,10 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -37,18 +39,23 @@ from config import (
 from core.chime import custom_wav_path
 from core.power_manager import PowerManager
 from ui import styles
+from ui.formatting import waiting_text
 from ui.widgets import (
     TONE_CHOICES,
     ColorSwatch,
+    DirectionPill,
     HotkeyRecorder,
     MinutesField,
     MinutesInput,
     ModePill,
     QrCodeWidget,
+    SpeedInput,
+    SustainPill,
     ThresholdPill,
     ThinScrollBar,
     ToggleSwitch,
     ToneChip,
+    WaitLimitPill,
     _hotkey_notice_text,
 )
 
@@ -68,6 +75,7 @@ class SettingsPage(QWidget):
     afk_settings_changed = pyqtSignal()
     download_mode_changed = pyqtSignal(bool)
     download_settings_changed = pyqtSignal()
+    download_direction_changed = pyqtSignal(str)
     remote_toggled = pyqtSignal(bool)
     remote_token_reset_requested = pyqtSignal()
     hotkey_recorded = pyqtSignal(object)
@@ -208,6 +216,15 @@ class SettingsPage(QWidget):
         layout.addWidget(self._divider())
         layout.addWidget(self._section_label("ДОКАЧАТЬ И ВЫКЛЮЧИТЬ"))
 
+        download_section = QWidget()
+        download_section.setObjectName("downloadSection")
+        download_section.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        download_layout = QVBoxLayout(download_section)
+        download_layout.setContentsMargins(0, 0, 0, 8)
+        download_layout.setSpacing(6)
+
         self._download_toggle = QPushButton("Запустить ожидание")
         self._download_toggle.setObjectName("downloadToggle")
         self._download_toggle.setCheckable(True)
@@ -218,24 +235,71 @@ class SettingsPage(QWidget):
             "Ждёт, пока сеть и диск замолчат, затем запускает выбранное действие"
         )
         self._download_toggle.clicked.connect(self._on_download_toggle_clicked)
-        layout.addWidget(self._setting_row("Ждать завершения загрузки", self._download_toggle))
+        download_layout.addWidget(self._setting_row("Ждать завершения загрузки", self._download_toggle))
+
+        self._download_direction_pill = DirectionPill(self._config.download_direction)
+        self._download_direction_pill.value_changed.connect(
+            self._on_download_direction_changed
+        )
+        download_layout.addWidget(self._setting_row("Профиль", self._download_direction_pill))
+
+        self._download_speed = SpeedInput(self._config.download_quiet_speed_mb)
+        self._download_speed.value_changed.connect(self._on_download_speed_changed)
+        download_layout.addWidget(self._setting_row(
+            "Считать тишиной ниже",
+            self._download_speed,
+            "Скорость ниже этого порога считается простоем. Для медленных раздач "
+            "уменьшите до 0.05–0.10 МБ/с",
+        ))
+
+        self._download_sustain = SustainPill(self._config.download_sustain_seconds)
+        self._download_sustain.value_changed.connect(self._on_download_sustain_changed)
+        download_layout.addWidget(self._setting_row(
+            "Фильтр всплесков",
+            self._download_sustain,
+            "Игнорирует короткие фоновые скачки сети (Steam, чаты): чтобы сбросить "
+            "таймер тишины, трафик должен держаться хотя бы половину этого окна",
+        ))
 
         self._download_minutes = MinutesInput(self._config.download_quiet_minutes)
         self._download_minutes.value_changed.connect(self._on_download_minutes_changed)
-        layout.addWidget(self._setting_row("Ждать тишины", self._download_minutes))
+        download_layout.addWidget(self._setting_row(
+            "Ждать без трафика",
+            self._download_minutes,
+            "Сколько минут подряд должна держаться тишина, прежде чем появится "
+            "60-секундное окно выключения",
+        ))
+
+        self._download_wait_limit = WaitLimitPill(self._config.download_wait_limit_minutes)
+        self._download_wait_limit.value_changed.connect(
+            self._on_download_wait_limit_changed
+        )
+        download_layout.addWidget(self._setting_row(
+            "Лимит ожидания",
+            self._download_wait_limit,
+            "Страховка: принудительно запустить 60-секундное предупреждение, если "
+            "загрузка не завершилась за выбранное время",
+        ))
 
         self._download_status = QLabel("Не отслеживается")
         self._download_status.setObjectName("downloadStatus")
-        self._download_status.setWordWrap(True)
-        layout.addWidget(self._download_status)
+        self._download_status.setWordWrap(False)
+        download_layout.addWidget(self._download_status)
 
         download_hint = QLabel(
-            "(отслеживает общий сетевой трафик и диск; при обрыве интернета "
-            "ПК тоже засчитает завершение загрузки)"
+            "Скачивание ↓ следит только за входящим потоком (скачивание игр, файлов, "
+            "обновлений), Выгрузка ↑ - за отправкой файлов в сеть (в облачное "
+            "хранилище, на YouTube). При обрыве интернета ПК также засчитает "
+            "завершение загрузки."
         )
-        download_hint.setObjectName("downloadHint")
+        download_hint.setObjectName("downloadDisclaimer")
         download_hint.setWordWrap(True)
-        layout.addWidget(download_hint)
+        download_hint.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        download_layout.addWidget(download_hint)
+
+        layout.addWidget(download_section)
 
         layout.addWidget(self._divider())
         layout.addWidget(self._section_label("МОБИЛЬНЫЙ ПУЛЬТ (WI-FI)"))
@@ -361,7 +425,9 @@ class SettingsPage(QWidget):
         return label
 
     @staticmethod
-    def _setting_row(text: str, toggle: QWidget) -> QWidget:
+    def _setting_row(
+        text: str, toggle: QWidget, tooltip: str | None = None
+    ) -> QWidget:
         row = QWidget()
         row.setObjectName("settingsRow")
         row.setFixedHeight(30)
@@ -370,6 +436,12 @@ class SettingsPage(QWidget):
         layout.setSpacing(10)
         label = QLabel(text)
         label.setObjectName("settingLabel")
+        if tooltip:
+            row.setToolTip(tooltip)
+            label.setToolTip(tooltip)
+            toggle.setToolTip(tooltip)
+            for field in toggle.findChildren(QLineEdit):
+                field.setToolTip(tooltip)
         layout.addWidget(label, 1)
         layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
@@ -433,6 +505,16 @@ class SettingsPage(QWidget):
         self._afk_mode_pill.set_mode(self._config.afk_mode, animate=False)
         self._afk_media_toggle.set_checked(self._config.afk_ignore_media, animate=False)
         self._download_minutes.set_value(self._config.download_quiet_minutes)
+        self._download_direction_pill.set_value(
+            self._config.download_direction, animate=False
+        )
+        self._download_speed.set_value(self._config.download_quiet_speed_mb)
+        self._download_sustain.set_value(
+            self._config.download_sustain_seconds, animate=False
+        )
+        self._download_wait_limit.set_value(
+            self._config.download_wait_limit_minutes, animate=False
+        )
         self._remote_toggle.set_checked(self._config.remote_enabled, animate=False)
         self._update_tone_buttons()
 
@@ -500,8 +582,58 @@ class SettingsPage(QWidget):
         self._config.save()
         self.download_settings_changed.emit()
 
+    def _on_download_direction_changed(self, direction: object) -> None:
+        value = "out" if direction == "out" else "in"
+        if self._config.download_direction == value:
+            return
+        self._config.download_direction = value
+        self._config.save()
+        self.download_direction_changed.emit(value)
+        self._refresh_download_status()
+
+    def _on_download_speed_changed(self, mbps: float) -> None:
+        value = round(max(0.05, min(50.0, float(mbps))), 2)
+        if abs(self._config.download_quiet_speed_mb - value) < 1e-9:
+            return
+        self._config.download_quiet_speed_mb = value
+        self._config.save()
+        self._refresh_download_status()
+        self.download_settings_changed.emit()
+
+    def _on_download_sustain_changed(self, seconds: object) -> None:
+        value = int(seconds) if int(seconds) in (10, 15, 30) else 15
+        if self._config.download_sustain_seconds == value:
+            return
+        self._config.download_sustain_seconds = value
+        self._config.save()
+        self._refresh_download_status()
+        self.download_settings_changed.emit()
+
+    def _on_download_wait_limit_changed(self, minutes: object) -> None:
+        value = int(minutes) if int(minutes) in (0, 120, 240, 360) else 0
+        if self._config.download_wait_limit_minutes == value:
+            return
+        self._config.download_wait_limit_minutes = value
+        self._config.save()
+        self.download_settings_changed.emit()
+
     def _download_status_text(self) -> str:
-        return f"Жду загрузку • {self._download_mbps:.1f} МБ/с"
+        return waiting_text(self._config.download_direction, self._download_mbps)
+
+    def _download_status_tooltip(self, disk_available: bool) -> str:
+        """Поясняет, какой поток и что ещё отслеживает ожидание."""
+        if not disk_available:
+            return "Диск недоступен без прав администратора: отслеживается только сеть"
+        flow = "исходящий" if self._config.download_direction == "out" else "входящий"
+        return f"Отслеживается {flow} сетевой поток и активность диска"
+
+    def _refresh_download_status(self) -> None:
+        if self._download_active:
+            self.set_download_stats(
+                self._download_mbps,
+                self._download_quiet_elapsed,
+                self._download_disk_available,
+            )
 
     def set_download_active(self, active: bool) -> None:
         """Синхронизирует кнопку и статус с реальным состоянием ожидания."""
@@ -517,9 +649,7 @@ class SettingsPage(QWidget):
         if active:
             self._download_status.setText(self._download_status_text())
             self._download_status.setToolTip(
-                "Отслеживается общий сетевой трафик"
-                if self._download_disk_available else
-                "Диск недоступен без прав администратора — отслеживается только сеть"
+                self._download_status_tooltip(self._download_disk_available)
             )
         else:
             self._download_status.setText("Не отслеживается")
@@ -539,15 +669,17 @@ class SettingsPage(QWidget):
             return
         total = max(1, self._config.download_quiet_minutes * 60)
         elapsed = min(self._download_quiet_elapsed, total)
-        text = f"{self._download_status_text()}  •  тишина {elapsed // 60:02d}:{elapsed % 60:02d}"
-        if not disk_available:
-            text += "  •  диск: нет доступа"
+        speed = self._config.download_quiet_speed_mb
+        if self._download_mbps >= speed:
+            quiet_text = "идёт передача"
+        else:
+            quiet_text = (
+                f"тишина {elapsed // 60:02d}:{elapsed % 60:02d} / "
+                f"{total // 60:02d}:{total % 60:02d}"
+            )
+        text = f"{self._download_status_text()} • {quiet_text}"
         self._download_status.setText(text)
-        self._download_status.setToolTip(
-            "Отслеживается общий сетевой трафик"
-            if disk_available else
-            "Диск недоступен без прав администратора — отслеживается только сеть"
-        )
+        self._download_status.setToolTip(self._download_status_tooltip(disk_available))
 
     def _on_remote_toggled(self, checked: bool) -> None:
         self._config.remote_enabled = checked

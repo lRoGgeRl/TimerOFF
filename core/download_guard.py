@@ -1,8 +1,9 @@
 """Режим «Докачать и выключить»: тишина сети и диска через нативный WinAPI.
 
 Мониторинг не требует сторонних библиотек:
-* сеть — ``iphlpapi.GetIfTable`` (суммарные байты по всем интерфейсам, кроме loopback);
-* диск — ``DeviceIoControl(IOCTL_DISK_PERFORMANCE)`` по физическим дискам.
+* сеть - ``iphlpapi.GetIfTable2`` (64-битные счётчики только по физическим
+  адаптерам, см. :mod:`core.net_counters`);
+* диск - ``DeviceIoControl(IOCTL_DISK_PERFORMANCE)`` по физическим дискам.
 
 Если физические диски недоступны без прав администратора, режим безопасно
 переходит на сетевой мониторинг: диск не считается активным.
@@ -16,7 +17,10 @@ from ctypes import wintypes
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-IF_TYPE_SOFTWARE_LOOPBACK = 24
+from core.download_log import DownloadLog
+from core.net_counters import delta_octets, snapshot_octets
+from core.transfer_classifier import TransferClassifier
+
 MAX_PHYSICAL_DRIVES = 16
 IOCTL_DISK_PERFORMANCE = 0x00070020
 FILE_SHARE_READ = 0x00000001
@@ -24,50 +28,12 @@ FILE_SHARE_WRITE = 0x00000002
 OPEN_EXISTING = 3
 GENERIC_READ = 0x80000000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-DISK_ACTIVE_MBPS = 0.5
+DISK_ACTIVE_MBPS = 5.0
 BYTES_PER_MB = 1024 * 1024
 DEFAULT_QUIET_MINUTES = 5
 DEFAULT_QUIET_SPEED_MBPS = 0.3
-
-
-class MIB_IFROW(ctypes.Structure):
-    """Строка таблицы интерфейсов WinAPI (``MIB_IFROW``)."""
-
-    _fields_ = [
-        ("wszName", wintypes.WCHAR * 256),
-        ("dwIndex", wintypes.DWORD),
-        ("dwType", wintypes.DWORD),
-        ("dwMtu", wintypes.DWORD),
-        ("dwSpeed", wintypes.DWORD),
-        ("dwPhysAddrLen", wintypes.DWORD),
-        ("bPhysAddr", ctypes.c_ubyte * 8),
-        ("dwAdminStatus", wintypes.DWORD),
-        ("dwOperStatus", wintypes.DWORD),
-        ("dwLastChange", wintypes.DWORD),
-        ("dwInOctets", wintypes.DWORD),
-        ("dwInUcastPkts", wintypes.DWORD),
-        ("dwInNUcastPkts", wintypes.DWORD),
-        ("dwInDiscards", wintypes.DWORD),
-        ("dwInErrors", wintypes.DWORD),
-        ("dwInUnknownProtos", wintypes.DWORD),
-        ("dwOutOctets", wintypes.DWORD),
-        ("dwOutUcastPkts", wintypes.DWORD),
-        ("dwOutNUcastPkts", wintypes.DWORD),
-        ("dwOutDiscards", wintypes.DWORD),
-        ("dwOutErrors", wintypes.DWORD),
-        ("dwOutQLen", wintypes.DWORD),
-        ("dwDescrLen", wintypes.DWORD),
-        ("bDescr", ctypes.c_ubyte * 256),
-    ]
-
-
-class MIB_IFTABLE(ctypes.Structure):
-    """Заголовок переменной таблицы ``MIB_IFTABLE`` (строки идут сразу за ним)."""
-
-    _fields_ = [
-        ("dwNumEntries", wintypes.DWORD),
-        ("table", MIB_IFROW * 1),
-    ]
+MAX_SAMPLE_GAP_SECONDS = 5.0
+VALID_WAIT_LIMIT_SECONDS = (0, 120 * 60, 240 * 60, 360 * 60)
 
 
 class DISK_PERFORMANCE(ctypes.Structure):
@@ -88,17 +54,6 @@ class DISK_PERFORMANCE(ctypes.Structure):
         ("StorageManagerName", wintypes.WCHAR * 8),
     ]
 
-
-try:
-    _iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
-    _iphlpapi.GetIfTable.restype = wintypes.DWORD
-    _iphlpapi.GetIfTable.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.ULONG),
-        wintypes.BOOL,
-    ]
-except (AttributeError, OSError):
-    _iphlpapi = None  # type: ignore[assignment]
 
 try:
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -129,40 +84,8 @@ except (AttributeError, OSError):
     _kernel32 = None  # type: ignore[assignment]
 
 
-def _network_totals() -> tuple[int, int] | None:
-    """Суммарные входящие/исходящие байты без loopback; ``None`` при сбое WinAPI."""
-    if _iphlpapi is None:
-        return None
-
-    size = wintypes.ULONG(0)
-    result = _iphlpapi.GetIfTable(None, ctypes.byref(size), False)
-    if result not in (0, 122) or size.value < ctypes.sizeof(MIB_IFTABLE):
-        return None
-
-    buffer = ctypes.create_string_buffer(size.value)
-    result = _iphlpapi.GetIfTable(buffer, ctypes.byref(size), False)
-    if result != 0:
-        return None
-
-    count = ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD)).contents.value
-    if not count:
-        return None
-
-    offset = MIB_IFTABLE.table.offset
-    rows_type = MIB_IFROW * count
-    rows = rows_type.from_address(ctypes.addressof(buffer) + offset)
-    total_in = 0
-    total_out = 0
-    for row in rows:
-        if row.dwType == IF_TYPE_SOFTWARE_LOOPBACK:
-            continue
-        total_in += row.dwInOctets
-        total_out += row.dwOutOctets
-    return total_in, total_out
-
-
 def _open_physical_drive(index: int) -> int:
-    """Открывает ``\\\\.\\PhysicalDriveN``; 0 — диск недоступен."""
+    """Открывает ``\\\\.\\PhysicalDriveN``; 0 - диск недоступен."""
     if _kernel32 is None:
         return 0
     path = rf"\\.\PhysicalDrive{index}"
@@ -209,16 +132,11 @@ def _disk_written_bytes() -> int | None:
     return total if available else None
 
 
-def _delta32(current: int, previous: int) -> int:
-    """Прирост 32-битного счётчика с корректной обработкой переполнения."""
-    return (current - previous) & 0xFFFFFFFF
-
-
 class DownloadGuard(QObject):
     """Ждёт сетевую и дисковую тишину заданное время и сообщает о завершении."""
 
     sampled = pyqtSignal(float, int, bool)
-    quiet_finished = pyqtSignal()
+    quiet_finished = pyqtSignal(str)
     state_changed = pyqtSignal(bool)
 
     def __init__(
@@ -226,15 +144,29 @@ class DownloadGuard(QObject):
         quiet_minutes: int = DEFAULT_QUIET_MINUTES,
         quiet_speed_mbps: float = DEFAULT_QUIET_SPEED_MBPS,
         parent: QObject | None = None,
+        *,
+        direction: str = "in",
+        sustain_seconds: int = 15,
+        wait_limit_seconds: int = 0,
+        log: DownloadLog | None = None,
     ) -> None:
         super().__init__(parent)
         self._quiet_seconds = self._clamp_minutes(quiet_minutes)
         self._quiet_mbps = self._clamp_speed(quiet_speed_mbps)
+        self._direction = "out" if direction == "out" else "in"
+        self._sustain_seconds = self._clamp_sustain(sustain_seconds)
+        self._wait_limit_seconds = self._clamp_wait_limit(wait_limit_seconds)
+        self._log = log
+        self._classifier = TransferClassifier(self._quiet_mbps, self._sustain_seconds)
         self._active = False
-        self._last_net: tuple[int, int] | None = None
+        self._confirming = False
+        self._quiet_finished_emitted = False
+        self._prev_octets: dict[int, int] | None = None
         self._last_disk: int | None = None
         self._last_time = 0.0
-        self._quiet_start: float | None = None
+        self._last_hot = False
+        self._started_at = 0.0
+        self._wall_last = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._sample)
@@ -244,12 +176,32 @@ class DownloadGuard(QObject):
         return self._active
 
     @property
+    def confirming(self) -> bool:
+        return self._confirming
+
+    @property
+    def hot(self) -> bool:
+        return self._last_hot
+
+    @property
     def quiet_seconds(self) -> int:
         return self._quiet_seconds
 
     @property
     def quiet_speed_mbps(self) -> float:
         return self._quiet_mbps
+
+    @property
+    def direction(self) -> str:
+        return self._direction
+
+    @property
+    def sustain_seconds(self) -> int:
+        return self._sustain_seconds
+
+    @property
+    def wait_limit_seconds(self) -> int:
+        return self._wait_limit_seconds
 
     @staticmethod
     def _clamp_minutes(value: object) -> int:
@@ -267,21 +219,71 @@ class DownloadGuard(QObject):
             return DEFAULT_QUIET_SPEED_MBPS
         return max(0.05, min(50.0, number))
 
-    def set_thresholds(self, quiet_minutes: int, quiet_speed_mbps: float) -> None:
-        """Обновляет порог тишины; активное ожидание начинает отсчёт тишины заново."""
+    @staticmethod
+    def _clamp_sustain(value: object) -> int:
+        try:
+            number = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 15
+        return number if number in (10, 15, 30) else 15
+
+    @staticmethod
+    def _clamp_wait_limit(value: object) -> int:
+        try:
+            number = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0
+        return number if number in VALID_WAIT_LIMIT_SECONDS else 0
+
+    def _log_event(self, message: str) -> None:
+        if self._log is None:
+            return
+        try:
+            self._log.event(message, time.monotonic())
+        except Exception:
+            pass
+
+    def set_thresholds(
+        self,
+        quiet_minutes: int,
+        quiet_speed_mbps: float,
+        wait_limit_seconds: int = 0,
+    ) -> None:
+        """Обновляет порог тишины; классификатор начинает отсчёт заново."""
         self._quiet_seconds = self._clamp_minutes(quiet_minutes)
         self._quiet_mbps = self._clamp_speed(quiet_speed_mbps)
-        if self._active:
-            self._quiet_start = None
+        self._wait_limit_seconds = self._clamp_wait_limit(wait_limit_seconds)
+        self._classifier.set_threshold(self._quiet_mbps)
+        self._quiet_finished_emitted = False
+        self._prev_octets = None
+        self._last_time = 0.0
+        self._wall_last = 0.0
+        self._started_at = time.monotonic() if self._active else 0.0
+
+    def set_options(self, direction: str, sustain_seconds: int) -> None:
+        """Обновляет направление профиля и окно классификатора."""
+        self._direction = "out" if direction == "out" else "in"
+        self._sustain_seconds = self._clamp_sustain(sustain_seconds)
+        self._classifier.set_window(self._sustain_seconds)
+        self._quiet_finished_emitted = False
+        self._prev_octets = None
+        self._last_time = 0.0
+        self._wall_last = 0.0
+        self._started_at = time.monotonic() if self._active else 0.0
 
     def start(self) -> bool:
         if self._active:
             return False
         self._active = True
-        self._quiet_start = None
-        self._last_net = None
+        self._confirming = False
+        self._quiet_finished_emitted = False
+        self._prev_octets = None
         self._last_disk = None
         self._last_time = 0.0
+        self._last_hot = False
+        self._started_at = time.monotonic()
+        self._wall_last = 0.0
+        self._classifier.reset()
         self._timer.start()
         self.state_changed.emit(True)
         self._sample()
@@ -290,37 +292,89 @@ class DownloadGuard(QObject):
     def stop(self) -> bool:
         was_active = self._active
         self._active = False
+        self._confirming = False
+        self._quiet_finished_emitted = False
         self._timer.stop()
-        self._quiet_start = None
-        self._last_net = None
+        self._prev_octets = None
         self._last_disk = None
+        self._started_at = 0.0
+        self._wall_last = 0.0
+        self._classifier.reset()
         if was_active:
             self.state_changed.emit(False)
         return was_active
+
+    def resume_waiting(self) -> None:
+        """Возвращает страж в ожидание тишины после автоотмены выключения.
+
+        Сэмплирование продолжается без остановки таймера, но отсчёт тишины и
+        защита от повторного ``quiet_finished`` начинаются заново.
+        """
+        self._confirming = False
+        self._quiet_finished_emitted = False
+        self._prev_octets = None
+        self._last_time = 0.0
+        self._last_hot = False
+        self._started_at = time.monotonic()
+        self._wall_last = 0.0
+        self._classifier.reset()
+        if not self._active:
+            self.start()
+        elif not self._timer.isActive():
+            self._timer.start()
+
+    def _octets_map(self, rows: list) -> dict[int, int]:
+        if self._direction == "out":
+            return {row.luid: row.out_octets for row in rows}
+        return {row.luid: row.in_octets for row in rows}
 
     def _sample(self) -> None:
         if not self._active:
             return
 
         now = time.monotonic()
-        net = _network_totals()
+        wall_now = time.time()
+        rows = snapshot_octets()
         disk = _disk_written_bytes()
         disk_available = disk is not None
 
-        if net is None or not self._last_time:
-            self._last_net = net
+        if rows is None:
+            self._prev_octets = None
             self._last_disk = disk
             self._last_time = now
-            self._quiet_start = None
+            self._wall_last = wall_now
+            self._last_hot = False
+            self._classifier.reset()
             self.sampled.emit(0.0, 0, disk_available)
             return
 
-        elapsed = max(0.001, now - self._last_time)
-        if self._last_net is None:
+        gap = now - self._last_time
+        wall_gap = wall_now - self._wall_last if self._wall_last else 0.0
+        stalled = (
+            not self._last_time
+            or now < self._last_time
+            or gap > MAX_SAMPLE_GAP_SECONDS
+            or wall_gap > MAX_SAMPLE_GAP_SECONDS
+        )
+        if stalled:
+            if wall_gap > MAX_SAMPLE_GAP_SECONDS or gap > MAX_SAMPLE_GAP_SECONDS:
+                self._log_event("resume (sample gap)")
+            self._prev_octets = self._octets_map(rows)
+            self._last_disk = disk
+            self._last_time = now
+            self._wall_last = wall_now
+            self._last_hot = False
+            self._classifier.reset()
+            self.sampled.emit(0.0, 0, disk_available)
+            return
+
+        elapsed = max(0.001, gap)
+        per_adapter: list[tuple[str, int]] = []
+        if self._prev_octets is None:
             net_bytes = 0
         else:
-            net_bytes = _delta32(net[0], self._last_net[0]) + _delta32(
-                net[1], self._last_net[1]
+            net_bytes, per_adapter = delta_octets(
+                self._prev_octets, rows, self._direction
             )
         disk_bytes = 0
         if disk is not None and self._last_disk is not None:
@@ -329,23 +383,49 @@ class DownloadGuard(QObject):
         net_mbps = net_bytes / elapsed / BYTES_PER_MB
         disk_mbps = disk_bytes / elapsed / BYTES_PER_MB
         disk_active = disk_available and disk_mbps >= DISK_ACTIVE_MBPS
-        quiet = net_mbps < self._quiet_mbps and not disk_active
 
-        if quiet:
-            if self._quiet_start is None:
-                self._quiet_start = now
+        snapshot = self._classifier.observe(net_mbps, now)
+        if disk_active:
+            self._classifier.reset()
+            quiet_elapsed = 0
+            hot = True
         else:
-            self._quiet_start = None
+            quiet_elapsed = int(snapshot.quiet_elapsed)
+            hot = snapshot.hot
 
-        quiet_elapsed = int(now - self._quiet_start) if self._quiet_start else 0
-        self._last_net = net
+        self._last_hot = hot
+        self._prev_octets = self._octets_map(rows)
         self._last_disk = disk
         self._last_time = now
-        self.sampled.emit(net_mbps, quiet_elapsed, disk_available)
+        self._wall_last = wall_now
 
-        if quiet_elapsed >= self._quiet_seconds:
-            self._active = False
-            self._timer.stop()
-            self._quiet_start = None
-            self.state_changed.emit(False)
-            self.quiet_finished.emit()
+        limit_hit = (
+            self._wait_limit_seconds > 0
+            and self._started_at > 0.0
+            and now - self._started_at >= self._wait_limit_seconds
+        )
+        if not self._quiet_finished_emitted:
+            if limit_hit:
+                self._quiet_finished_emitted = True
+                self._confirming = True
+                self._log_event("wait limit reached; starting countdown")
+                self.quiet_finished.emit("limit")
+            elif quiet_elapsed >= self._quiet_seconds:
+                self._quiet_finished_emitted = True
+                self._confirming = True
+                self._log_event("quiet confirmed")
+                self.quiet_finished.emit("quiet")
+
+        if self._log is not None:
+            try:
+                self._log.summary(
+                    now,
+                    active=self._active,
+                    mbps=net_mbps,
+                    quiet_elapsed=float(quiet_elapsed),
+                    per_adapter=per_adapter,
+                )
+            except Exception:
+                pass
+
+        self.sampled.emit(net_mbps, quiet_elapsed, disk_available)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 import traceback
 from datetime import datetime
 
@@ -14,6 +15,8 @@ from config import ActionMode, Config, Hotkey
 from core.afk_watcher import AfkWatcher
 from core.chime import play as play_chime
 from core.download_guard import DownloadGuard
+from core.download_log import DownloadLog
+from core.final_guard import FinalGuard, GuardAction
 from core.hotkey_manager import HotkeyManager, activate_window
 from core.paths import APP_NAME, config_path
 from core.power_manager import PowerManager
@@ -21,6 +24,7 @@ from core.remote_server import RemoteServer
 from core.volume_fader import VolumeFader, get_master_volume, set_master_volume
 from single_instance import SingleInstance, exit_second_instance, wake_first_instance
 from ui import styles
+from ui.formatting import waiting_text
 from ui.overlay_window import OverlayWindow
 from ui.tray_icon import TrayIcon
 from ui.warning_toast import WarningToast
@@ -28,6 +32,9 @@ from ui.warning_toast import WarningToast
 
 def _crash_log_path():
     return config_path().parent / "crash.log"
+
+
+_download_log = DownloadLog(config_path().parent / "download.log")
 
 
 def _install_excepthook() -> None:
@@ -121,13 +128,26 @@ class TimerOFFApp(QApplication):
             self._config.download_quiet_minutes,
             self._config.download_quiet_speed_mb,
             self,
+            direction=self._config.download_direction,
+            sustain_seconds=self._config.download_sustain_seconds,
+            wait_limit_seconds=self._config.download_wait_limit_minutes * 60,
+            log=_download_log,
         )
+        self._download_confirming = False
+        self._final_guard = FinalGuard()
+        self._download_returns = 0
+        self._download_suppress_logged = False
         self._download.sampled.connect(self._on_download_sample)
         self._download.state_changed.connect(self._on_download_state)
         self._download.quiet_finished.connect(self._on_download_finished)
         self._window.download_mode_changed.connect(self._on_download_mode_changed)
         self._window.download_settings_changed.connect(self._on_download_settings_changed)
+        self._window.download_direction_changed.connect(
+            self._on_download_direction_changed
+        )
         self._power.started.connect(self._on_power_started)
+        self._power.cancelled.connect(self._on_power_ended)
+        self._power.finished.connect(self._on_power_ended)
 
         self._remote_mbps = 0.0
         self._remote = RemoteServer(self._config, self)
@@ -232,6 +252,11 @@ class TimerOFFApp(QApplication):
             self._toast.hide()
             return
         self._toast.hide()
+        self._download_confirming = False
+        self._download_returns = 0
+        self._final_guard.disarm()
+        if self._download.active:
+            self._download.stop()
         if self._power.is_active:
             self._power.cancel()
 
@@ -279,7 +304,8 @@ class TimerOFFApp(QApplication):
             "mode": self._power.mode.value,
             "volume": None if volume is None else int(round(volume * 100)),
             "download": bool(self._download.active),
-            "mbps": round(float(self._remote_mbps), 1),
+            "mbps": float(self._remote_mbps),
+            "download_direction": self._config.download_direction,
             "accent": styles.palette().accent,
         }
 
@@ -324,6 +350,9 @@ class TimerOFFApp(QApplication):
 
     def _on_download_mode_changed(self, active: bool) -> None:
         """Пользователь включает/выключает ожидание завершения загрузки."""
+        self._download_confirming = False
+        self._download_returns = 0
+        self._final_guard.disarm()
         if not active:
             self._download.stop()
             return
@@ -333,6 +362,11 @@ class TimerOFFApp(QApplication):
         self._download.set_thresholds(
             self._config.download_quiet_minutes,
             self._config.download_quiet_speed_mb,
+            self._config.download_wait_limit_minutes * 60,
+        )
+        self._download.set_options(
+            self._config.download_direction,
+            self._config.download_sustain_seconds,
         )
         self._download.start()
 
@@ -340,33 +374,103 @@ class TimerOFFApp(QApplication):
         self._download.set_thresholds(
             self._config.download_quiet_minutes,
             self._config.download_quiet_speed_mb,
+            self._config.download_wait_limit_minutes * 60,
         )
+        self._download.set_options(
+            self._config.download_direction,
+            self._config.download_sustain_seconds,
+        )
+
+    def _on_download_direction_changed(self, direction: str) -> None:
+        """Смена профиля ↓/↑ сохраняет настройки и перезапускает ожидание."""
+        self._download_confirming = False
+        self._download_returns = 0
+        self._final_guard.disarm()
+        self._download.set_thresholds(
+            self._config.download_quiet_minutes,
+            self._config.download_quiet_speed_mb,
+            self._config.download_wait_limit_minutes * 60,
+        )
+        self._download.set_options(
+            self._config.download_direction,
+            self._config.download_sustain_seconds,
+        )
+        if self._download.active:
+            self._download.resume_waiting()
+        if not self._download.active:
+            return
+        text = waiting_text(self._config.download_direction, self._remote_mbps)
+        self._tray.set_download_status(True, text)
 
     def _on_download_state(self, active: bool) -> None:
         self._window.set_download_active(active)
         if not active:
             self._remote_mbps = 0.0
-        text = "Жду загрузку • 0.0 МБ/с" if active else ""
+        text = waiting_text(self._config.download_direction, 0.0) if active else ""
         self._tray.set_download_status(active, text)
 
     def _on_download_sample(self, mbps: float, quiet_elapsed: int, disk_available: bool) -> None:
         self._remote_mbps = max(0.0, float(mbps))
-        text = f"Жду загрузку • {mbps:.1f} МБ/с"
+        text = waiting_text(self._config.download_direction, mbps)
         self._tray.set_download_status(True, text)
         self._window.set_download_stats(mbps, quiet_elapsed, disk_available)
 
-    def _on_download_finished(self) -> None:
-        """Тишина подтверждена: стандартное 60-секундное предупреждение и действие."""
-        self._download.stop()
+        if self._download_confirming:
+            action = self._final_guard.note_traffic(
+                self._download.hot, time.monotonic()
+            )
+            if action is GuardAction.CANCEL:
+                self._download_confirming = False
+                self._download_returns += 1
+                self._power.cancel()
+                self._download.resume_waiting()
+                _download_log.event(
+                    f"traffic resumed; auto-cancel #{self._download_returns}",
+                    time.monotonic(),
+                )
+            elif action is GuardAction.SUPPRESS:
+                if not self._download_suppress_logged:
+                    self._download_suppress_logged = True
+                    _download_log.event(
+                        "traffic resumed; auto-cancel budget exhausted",
+                        time.monotonic(),
+                    )
+
+    def _on_download_finished(self, reason: str = "quiet") -> None:
+        """Тишина подтверждена: страж продолжает сэмплировать во время отсчёта."""
+        if self._download_confirming:
+            return
+        self._download_confirming = True
+        self._download_returns = 0
+        self._download_suppress_logged = False
+        self._final_guard.arm(time.monotonic())
         self._power.schedule(60, self._config.action_mode)
         self._toast.popup(self._power)
+        detail = "wait limit reached" if reason == "limit" else "quiet confirmed"
+        _download_log.event(f"{detail}; 60s countdown armed", time.monotonic())
 
     def _on_power_started(self, _seconds: int) -> None:
+        if self._download.active and not self._download_confirming:
+            self._download.stop()
+
+    def _on_power_ended(self) -> None:
+        """Таймер завершился/отменён: при ручном сбросе страж не трогаем."""
+        if not self._download_confirming:
+            return
+        self._download_confirming = False
+        self._download_returns = 0
+        self._final_guard.disarm()
         if self._download.active:
             self._download.stop()
 
     def _on_paused(self, _remaining: int) -> None:
         self._toast.hide()
+        if self._download_confirming:
+            self._download_confirming = False
+            self._download_returns = 0
+            self._final_guard.disarm()
+            if self._download.active:
+                self._download.stop()
 
     def _on_action_failed(self, _mode: object = None) -> None:
         """Системная команда не сработала: показываем статус в трее."""

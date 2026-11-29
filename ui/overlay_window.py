@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 from config import ActionMode, Config, Hotkey
 from core.power_manager import PowerManager
 from ui import styles
-from ui.formatting import format_countdown
+from ui.formatting import format_countdown, format_speed_dual, waiting_text
 from ui.settings_page import SettingsPage
 from ui.widgets import (
     ERROR_HOTKEY_ALREADY_REGISTERED,
@@ -126,6 +126,7 @@ class OverlayWindow(QWidget):
     afk_settings_changed = pyqtSignal()
     download_mode_changed = pyqtSignal(bool)
     download_settings_changed = pyqtSignal()
+    download_direction_changed = pyqtSignal(str)
     remote_toggled = pyqtSignal(bool)
     remote_token_reset_requested = pyqtSignal()
 
@@ -362,6 +363,9 @@ class OverlayWindow(QWidget):
         self._settings_page.download_mode_changed.connect(self.download_mode_changed.emit)
         self._settings_page.download_settings_changed.connect(
             self.download_settings_changed.emit
+        )
+        self._settings_page.download_direction_changed.connect(
+            self.download_direction_changed.emit
         )
         self._settings_page.remote_toggled.connect(self.remote_toggled.emit)
         self._settings_page.remote_token_reset_requested.connect(
@@ -677,7 +681,19 @@ class OverlayWindow(QWidget):
         self._update_status()
 
     def _download_status_text(self) -> str:
-        return f"Жду загрузку • {self._download_mbps:.1f} МБ/с"
+        base = waiting_text(self._config.download_direction, self._download_mbps)
+        if not self._download_active:
+            return base
+        total = max(1, self._config.download_quiet_minutes * 60)
+        elapsed = min(self._download_quiet_elapsed, total)
+        if self._download_mbps >= self._config.download_quiet_speed_mb:
+            quiet_text = "идёт передача"
+        else:
+            quiet_text = (
+                f"тишина {elapsed // 60:02d}:{elapsed % 60:02d} / "
+                f"{total // 60:02d}:{total % 60:02d}"
+            )
+        return f"{base} · {quiet_text}"
 
     def set_download_active(self, active: bool) -> None:
         """Синхронизирует статус окна и блок ожидания загрузки в настройках."""
@@ -926,7 +942,7 @@ class OverlayWindow(QWidget):
             text = "Пауза" if self._power.is_paused else "Активен"
             self._set_status(text, active=True)
         elif self._download_active:
-            self._set_status(f"{self._download_mbps:.1f} МБ/с", active=True)
+            self._set_status(format_speed_dual(self._download_mbps), active=True)
             self._status_label.setToolTip(self._download_status_text())
         else:
             self._set_status("Не активен", active=False)

@@ -25,3 +25,24 @@ def format_countdown(seconds: int | float) -> str:
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def format_speed_dual(mbps: float) -> str:
+    """Скорость сразу в МБ/с и Мбит/с.
+
+    Ниже 1.0 МБ/с показываем два знака, чтобы было видно медленный хвост
+    загрузки; в остальных случаях достаточно одного знака.
+    """
+    try:
+        value = max(0.0, float(mbps))
+    except (TypeError, ValueError):
+        value = 0.0
+    megabytes = f"{value:.2f}" if value < 1.0 else f"{value:.1f}"
+    megabits = value * 8
+    return f"{megabytes} МБ/с · {megabits:.1f} Мбит/с"
+
+
+def waiting_text(direction: str, mbps: float) -> str:
+    """Строка ожидания сети с учётом профиля скачивания или выгрузки."""
+    word = "выгрузку" if direction == "out" else "загрузку"
+    return f"Жду {word} • {format_speed_dual(mbps)}"

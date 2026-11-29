@@ -616,7 +616,7 @@ input[type="range"] { width: 100%; margin: 14px 0 2px; accent-color: var(--accen
 const TOKEN = __TOKEN__;
 const MODE_NAMES = { shutdown: "Выключение", sleep: "Сон", reboot: "Перезагрузка" };
 let token = TOKEN;
-let state = { active: false, paused: false, remaining: 0, total: 0, mode: "shutdown", volume: null, download: false, mbps: 0 };
+let state = { active: false, paused: false, remaining: 0, total: 0, mode: "shutdown", volume: null, download: false, mbps: 0, download_direction: "in" };
 let draggingVolume = false;
 let fetching = false;
 let toastTimer = null;
@@ -742,9 +742,15 @@ function render(next) {
   }
 
   $("download").checked = !!state.download;
-  $("downloadHint").textContent = state.download
-    ? "Жду загрузку • " + (Number(state.mbps) || 0).toFixed(1) + " МБ/с"
-    : "Ждёт тишины сети и диска, затем запускает выбранное действие.";
+  if (state.download) {
+    const mbps = Math.max(0, Number(state.mbps) || 0);
+    const megabytes = mbps < 1 ? mbps.toFixed(2) : mbps.toFixed(1);
+    const direction = state.download_direction === "out" ? "выгрузку" : "загрузку";
+    $("downloadHint").textContent =
+      "Жду " + direction + " • " + megabytes + " МБ/с · " + (mbps * 8).toFixed(1) + " Мбит/с";
+  } else {
+    $("downloadHint").textContent = "Ждёт тишины сети и диска, затем запускает выбранное действие.";
+  }
 }
 
 function tickClock() {

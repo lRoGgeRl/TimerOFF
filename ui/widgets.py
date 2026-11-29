@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    QLocale,
     QPointF,
     QPropertyAnimation,
     QRect,
@@ -15,6 +16,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QColor,
+    QDoubleValidator,
     QFont,
     QIntValidator,
     QKeyEvent,
@@ -1035,3 +1037,166 @@ class HotkeyRecorder(QFrame):
         self.set_hotkey(hotkey)
         self.recorded.emit(hotkey)
         event.accept()
+
+
+class SpeedField(QLineEdit):
+    """Поле скорости в МБ/с: два знака, колесо меняет на 0.1."""
+
+    committed = pyqtSignal(float)
+
+    MIN_MBPS = 0.05
+    MAX_MBPS = 50.0
+    WHEEL_STEP = 0.1
+
+    def __init__(self, mbps: float, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("speedField")
+        self.setFixedSize(64, 30)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        validator = QDoubleValidator(self.MIN_MBPS, self.MAX_MBPS, 2, self)
+        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
+        validator.setLocale(QLocale(QLocale.Language.C))
+        self.setValidator(validator)
+        self.setMaxLength(5)
+        self.setToolTip("Скорость от 0.05 до 50 МБ/с · колесо меняет на 0.1")
+        self._last_valid = self._clamp(mbps)
+        self.setText(self._format(self._last_valid))
+        self.editingFinished.connect(self._commit)
+
+    @classmethod
+    def _clamp(cls, value: object) -> float:
+        try:
+            number = float(str(value).replace(",", "."))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.3
+        return round(max(cls.MIN_MBPS, min(cls.MAX_MBPS, number)), 2)
+
+    @staticmethod
+    def _format(value: float) -> str:
+        return f"{value:.2f}" if value < 1.0 else f"{value:.1f}"
+
+    def value(self) -> float:
+        text = self.text().strip()
+        return self._clamp(text if text else self._last_valid)
+
+    def set_value(self, mbps: float) -> None:
+        self._last_valid = self._clamp(mbps)
+        self.setText(self._format(self._last_valid))
+
+    def _commit(self) -> None:
+        value = self.value()
+        if self.text() != self._format(value):
+            self.setText(self._format(value))
+        self._last_valid = value
+        self.committed.emit(value)
+
+    def step(self, delta: float) -> None:
+        self.set_value(self.value() + delta)
+        self.committed.emit(self.value())
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if event.angleDelta().y() == 0:
+            event.ignore()
+            return
+        direction = 1 if event.angleDelta().y() > 0 else -1
+        self.step(direction * self.WHEEL_STEP)
+        event.accept()
+
+
+class SpeedInput(QWidget):
+    """Поле скорости с кнопками −/+ и подписью «МБ/с»."""
+
+    value_changed = pyqtSignal(float)
+
+    def __init__(self, mbps: float, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        self._minus = QPushButton("−")
+        self._minus.setObjectName("speedStep")
+        self._minus.setFixedSize(26, 30)
+        self._minus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._minus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._minus.setToolTip("Уменьшить на 0.1 МБ/с")
+        self._minus.clicked.connect(lambda: self._field.step(-0.1))
+
+        self._field = SpeedField(mbps)
+
+        self._plus = QPushButton("+")
+        self._plus.setObjectName("speedStep")
+        self._plus.setFixedSize(26, 30)
+        self._plus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._plus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._plus.setToolTip("Увеличить на 0.1 МБ/с")
+        self._plus.clicked.connect(lambda: self._field.step(0.1))
+
+        unit = QLabel("МБ/с")
+        unit.setObjectName("speedUnit")
+
+        layout.addWidget(self._minus)
+        layout.addWidget(self._field)
+        layout.addWidget(self._plus)
+        layout.addWidget(unit)
+        self._field.committed.connect(self.value_changed.emit)
+
+    def value(self) -> float:
+        return self._field.value()
+
+    def set_value(self, mbps: float) -> None:
+        self._field.set_value(mbps)
+
+
+class DirectionPill(SegmentedPill):
+    """Профиль докачки: Скачивание ↓ | Выгрузка ↑."""
+
+    DIRECTIONS: tuple[tuple[str, str], ...] = (
+        ("Скачивание ↓", "in"),
+        ("Выгрузка ↑", "out"),
+    )
+
+    def __init__(self, direction: str = "in", parent: QWidget | None = None) -> None:
+        super().__init__(self.DIRECTIONS, 200, parent)
+        self.setToolTip("Следить за входящим или исходящим трафиком")
+        self.set_value(direction, animate=False)
+
+    def direction(self) -> str:
+        return str(self.value())
+
+
+class SustainPill(SegmentedPill):
+    """Окно устойчивости: 10 | 15 | 30 секунд."""
+
+    WINDOWS: tuple[tuple[str, int], ...] = (
+        ("10 с", 10),
+        ("15 с", 15),
+        ("30 с", 30),
+    )
+
+    def __init__(self, seconds: int = 15, parent: QWidget | None = None) -> None:
+        super().__init__(self.WINDOWS, 138, parent)
+        self.setToolTip("Сколько секунд подряд скорость должна держаться ниже порога")
+        self.set_value(seconds, animate=False)
+
+    def seconds(self) -> int:
+        return int(self.value())
+
+
+class WaitLimitPill(SegmentedPill):
+    """Предел ожидания: Выкл | 2 ч | 4 ч | 6 ч."""
+
+    LIMITS: tuple[tuple[str, int], ...] = (
+        ("Выкл", 0),
+        ("2 ч", 120),
+        ("4 ч", 240),
+        ("6 ч", 360),
+    )
+
+    def __init__(self, minutes: int = 0, parent: QWidget | None = None) -> None:
+        super().__init__(self.LIMITS, 196, parent)
+        self.setToolTip("Сколько ждать тишины, прежде чем запустить действие принудительно")
+        self.set_value(minutes, animate=False)
+
+    def minutes(self) -> int:
+        return int(self.value())

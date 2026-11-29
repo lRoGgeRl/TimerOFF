@@ -22,7 +22,7 @@
 |------|----------------------|
 | `main.py` | Точка входа (`TimerOFFApp`). Создаёт `QApplication`, проверяет Single Instance, собирает `Config`, `PowerManager`, `VolumeFader`, `AfkWatcher`, `HotkeyManager`, `RemoteServer`, `OverlayWindow`, `TrayIcon`; связывает сигналы паузы, звука, AFK, настроек и команд мобильного пульта; завершает приложение по выходу из трея. |
 | `config.py` | Модель конфигурации: последнее время, хоткей, автозапуск, режим действия, тема, порог предупреждения, звук, цветная иконка, AFK-режим, параметры пульта (`remote_enabled`, `remote_port`, `remote_token`). Чтение/запись `%APPDATA%/TimerOFF/config.json`, миграция старого `ShutdownTimer`, управление ключом `HKCU\...\Run`. |
-| `core/power_manager.py` | Внутренний отсчёт на `QTimer` (1 сек) без запуска системных команд; системный вызов (`shutdown`, `SetSuspendState` и т.п.) выполняется только при достижении нуля через `subprocess.run(..., creationflags=CREATE_NO_WINDOW)`; пауза/продолжение; сигналы `started`, `tick`, `warning`, `paused`, `resumed`, `cancelled`, `finished`, `mode_changed`. |
+| `core/power_manager.py` | Команды ОС: `shutdown -s -t <sec>`, `shutdown -r -t 0`, сон и `shutdown -a` через `subprocess.run(..., creationflags=CREATE_NO_WINDOW)`; внутренний `QTimer` на 1 сек; пауза/продолжение; сигналы `started`, `tick`, `warning`, `paused`, `resumed`, `cancelled`, `finished`, `mode_changed`. |
 | `core/afk_watcher.py` | AFK-таймер: простой через `GetLastInputInfo`/`GetTickCount64`, медиа через Core Audio `IAudioMeterInformation` с 90-секундным удержанием, приоритет основного таймера, 60-секундный мягкий отсчёт и действия `shutdown`/`sleep`/`reboot`. |
 | `core/volume_fader.py` | Плавное затихание системной громкости через Core Audio `IAudioEndpointVolume`: кэш интерфейса, `handle_tick`, `restore`, сохранение исходного уровня в конфиге. |
 | `core/remote_server.py` | Локальный мобильный пульт: `ThreadingHTTPServer` на `0.0.0.0` с токеном доступа, страница-пульт/PWA, манифест, SVG-иконка, service worker и JSON API; состояние отдаётся снимком под `threading.Lock` через `QTimer` главного потока, команды уходят сигналами `*_requested` в GUI-поток. |
@@ -59,7 +59,7 @@
 | `Up` / `Down` | Изменение значения +1 / -1 с зацикливанием: `0..23` для часов, `0..59` для минут. С зажатым `Shift` шаг минут равен 5, шаг часов — 1. |
 | `Enter` | Запуск таймера (если `00:00` — игнор). Повторный запуск заменяет текущий отсчёт. |
 | `Space` | Пауза / продолжение активного таймера. |
-| `Delete` / `Backspace` | Отмена таймера (остановка внутреннего `QTimer`, без системных вызовов — ОС трогается только в нуле) и обновление статуса. |
+| `Delete` / `Backspace` | Отмена таймера (`shutdown -a`) и обновление статуса. |
 | `Escape` | Скрытие окна в трей без сброса таймера. |
 | Клик мимо окна | Опциональное скрытие — тумблер «Скрывать при потере фокуса». |
 
@@ -118,7 +118,7 @@
 или заголовке `X-Token`, сравнение — `secrets.compare_digest`; неверный токен получает `403`.
 QR-код нативный, из матрицы `segno`, без сетевых CDN.
 
-Маршруты: `GET /` — страница, `/manifest.json`, `/icon.svg`, `/favicon.ico` (204),
+Маршруты: `GET /` — страница, `/manifest.json`, `/icon.svg`, `/sw.js` (без токена), `/favicon.ico` (204),
 `/api/state` — снимок состояния; `POST /api/command` — JSON `{action, ...}` для команд
 `start`, `add_time`, `toggle_pause`, `cancel`, `set_mode`, `set_volume`, `turn_off_monitors`, `download_toggle`.
 
@@ -130,5 +130,5 @@ QR-код нативный, из матрицы `segno`, без сетевых C
 ## 8. Сборка и релиз
 
 - `requirements.txt` содержит только рабочие зависимости (`PyQt6`, `segno`), а `requirements-dev.txt` — `pyinstaller`.
-- `build.py` генерирует `build_assets/app.ico` из общей отрисовки, затем собирает одиночный `dist/TimerOFF.exe` через PyInstaller (`--noconsole --onefile --clean`). Флаги `--exclude-module` убирают неиспользуемые модули Qt (`QtQml`, `QtQuick`, `QtSql`, `QtTest`, `QtXml`, `QtPdf`) и стандартные `unittest`, `pydoc`, `doctest`, `tkinter`, `xmlrpc`, что уменьшает вес exe.
+- `build.py` генерирует `build_assets/app.ico` из общей отрисовки, затем собирает одиночный `dist/TimerOFF.exe` через PyInstaller (`--noconsole --onefile --clean`). Флаги `--exclude-module` убирают неиспользуемые модули Qt (`QtNetwork`, `QtQml`, `QtQuick`, `QtSql`, `QtTest`, `QtXml`, `QtPdf`) и стандартные `unittest`, `pydoc`, `doctest`, `tkinter`, `xmlrpc`, что уменьшает вес exe.
 - `.github/workflows/release.yml` при пуше тега `v*.*.*` собирает exe на `windows-latest` и публикует его в GitHub Releases вместе с SHA256-контролем.
