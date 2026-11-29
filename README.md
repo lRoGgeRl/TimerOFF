@@ -6,6 +6,8 @@ A shutdown, sleep, and restart timer for Windows 11. It lives in the system tray
 
 The ready-to-run `TimerOFF.exe` is in [Releases](../../releases).
 
+On first launch, Windows SmartScreen may show an "Unknown publisher" dialog (the app isn't signed with a paid certificate) — click "More info" → "Run anyway".
+
 ## Screenshots
 
 ![Main window](docs/screenshots/main.png)
