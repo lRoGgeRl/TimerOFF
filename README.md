@@ -1,54 +1,56 @@
+**English** | [Русский](README.ru.md)
+
 # TimerOFF
 
-Таймер выключения, сна и перезагрузки для Windows 11. Живёт в системном трее и открывается по глобальному хоткею Alt+S. В окне крупное поле ЧЧ:ММ, весь ввод идёт с клавиатуры, без мыши.
+A shutdown, sleep, and restart timer for Windows 11. It lives in the system tray and opens with the global Alt+S hotkey. The window has a big HH:MM field, and you drive everything from the keyboard, no mouse needed.
 
-Готовый `TimerOFF.exe` лежит в разделе [Releases](../../releases).
+The ready-to-run `TimerOFF.exe` is in [Releases](../../releases).
 
-## Скриншоты
+## Screenshots
 
-![Главное окно](docs/screenshots/main.png)
-![Настройки](docs/screenshots/settings.png)
-![Пульт на телефоне](docs/screenshots/mobile.png)
+![Main window](docs/screenshots/main.png)
+![Settings](docs/screenshots/settings.png)
+![Phone remote](docs/screenshots/mobile.png)
 
-## Что умеет
+## What it does
 
-- Ставит таймер на выключение, сон или перезагрузку. Режим переключается пилюлей Выкл / Сон / Ребут.
-- Два способа задать время: Через (сколько ждать) и Ко времени (к какому часу). Переключение клавишей M.
-- Глобальный хоткей Alt+S открывает и прячет окно, он же переназначается в настройках.
-- Предупреждающий тост появляется поверх окон и не забирает фокус у активной программы.
-- Плавно гасит громкость ПК в последние 15 секунд, затем возвращает прежний уровень за 5 секунд при отмене, паузе или +15 минут.
-- Три синтезированных тембра и свой `.wav` для сигнала. Звуки собираются на месте, сторонние файлы не нужны.
-- AFK-режим: если нет ввода с мыши и клавиатуры заданное время, срабатывает выбранное действие. Детектор аудио через COM Core Audio не даёт выключить ПК во время фильма или музыки.
-- «Докачать и выключить»: ждёт падения сетевого трафика ниже 0.3 МБ/с и тишины на диске 5 минут, затем запускает обычное предупреждение и действие.
-- Локальный пульт по Wi-Fi: приложение поднимает мини-сервер, на экране QR-код, телефон открывает страницу с крупными кнопками старт, пауза, стоп и выбором режима. Всё работает в домашней сети, без облака.
-- Единый экземпляр: повторный запуск не плодит копии, а показывает уже открытое окно.
-- Настройки: автозапуск с Windows, скрытие при потере фокуса, тема, порог предупреждения, цветная иконка в простое.
+- Sets a timer for shutdown, sleep, or restart. Switch modes with the Off / Sleep / Reboot pill.
+- Two ways to set the time: In (how long to wait) and At (a specific clock time). Toggle with the M key.
+- The global Alt+S hotkey shows and hides the window, and you can rebind it in settings.
+- A warning toast pops up on top of other windows without stealing focus from the active program.
+- Fades the PC volume down over the last 15 seconds, then brings it back within 5 seconds on cancel, pause, or +15 minutes.
+- Three synthesized tones plus support for your own `.wav` alarm. Sounds are generated on the fly, no third-party files needed.
+- AFK mode: if there's no mouse or keyboard input for a set time, the chosen action fires. An audio detector built on COM Core Audio keeps the PC from shutting down while a movie or music is playing.
+- "Finish downloads and shut down": waits until network traffic drops below 0.3 MB/s and the disk has been quiet for 5 minutes, then runs the usual warning and action.
+- A local Wi-Fi remote: the app spins up a tiny server and shows a QR code, your phone opens a page with big start, pause, and stop buttons plus a mode picker. Everything runs on your home network, no cloud.
+- Single instance: launching it again doesn't spawn copies, it just shows the window that's already open.
+- Settings: launch at startup, hide on focus loss, theme, warning threshold, colored icon while idle.
 
-## Горячие клавиши
+## Hotkeys
 
-| Клавиша | Действие |
-|---------|----------|
-| Alt+S | Открыть или скрыть окно (глобально) |
-| Left / Right | Переключение между часами и минутами |
-| Up / Down | +1 / -1, с зажатым Shift минуты идут по 5 |
-| 0-9 | Прямой ввод цифр в активное поле |
-| M | Переключение Через / Ко времени |
-| Enter | Запустить таймер |
-| Space | Пауза или продолжение |
-| Delete / Backspace | Отменить таймер |
-| Escape | Скрыть окно, таймер продолжает идти |
+| Key | Action |
+|-----|--------|
+| Alt+S | Show or hide the window (global) |
+| Left / Right | Switch between hours and minutes |
+| Up / Down | +1 / -1, hold Shift to step minutes by 5 |
+| 0-9 | Type digits straight into the active field |
+| M | Toggle In / At |
+| Enter | Start the timer |
+| Space | Pause or resume |
+| Delete / Backspace | Cancel the timer |
+| Escape | Hide the window, the timer keeps running |
 
-## Сборка
+## Building
 
-Нужен Python 3.13 на Windows.
+You need Python 3.13 on Windows.
 
 ```
 pip install -r requirements.txt -r requirements-dev.txt
 python build.py
 ```
 
-Готовый файл появится в `dist/TimerOFF.exe`. Скрипт сам рисует иконку, ставит нужные флаги PyInstaller и печатает путь к результату.
+The finished file lands in `dist/TimerOFF.exe`. The script draws the icon, sets the right PyInstaller flags, and prints the path to the result.
 
-## Лицензия
+## License
 
-MIT, см. [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
