@@ -101,6 +101,8 @@ class Config:
         self.afk_minutes: int = 30
         self.afk_mode: ActionMode = ActionMode.SLEEP
         self.afk_ignore_media: bool = True
+        self.afk_ignore_games_fullscreen: bool = True
+        self.language: str = ""
         self.download_quiet_minutes: int = 5
         self.download_quiet_speed_mb: float = 0.5
         self.download_direction: str = "in"
@@ -177,6 +179,9 @@ class Config:
         except ValueError:
             self.afk_mode = ActionMode.SLEEP
         self.afk_ignore_media = bool(data.get("afk_ignore_media", True))
+        self.afk_ignore_games_fullscreen = bool(data.get("afk_ignore_games_fullscreen", True))
+        language_raw = data.get("language", "")
+        self.language = language_raw if language_raw in ("ru", "en") else ""
         self.download_quiet_minutes = _clamp(data.get("download_quiet_minutes"), 1, 60, 5)
         self.download_quiet_speed_mb = _clamp_float(
             data.get("download_quiet_speed_mb"), 0.05, 50.0, 0.5
@@ -221,6 +226,8 @@ class Config:
             "afk_minutes": self.afk_minutes,
             "afk_mode": self.afk_mode.value,
             "afk_ignore_media": self.afk_ignore_media,
+            "afk_ignore_games_fullscreen": self.afk_ignore_games_fullscreen,
+            "language": self.language,
             "download_quiet_minutes": self.download_quiet_minutes,
             "download_quiet_speed_mb": self.download_quiet_speed_mb,
             "download_direction": self.download_direction,
@@ -280,6 +287,8 @@ class Config:
         self.afk_minutes = 30
         self.afk_mode = ActionMode.SLEEP
         self.afk_ignore_media = True
+        self.afk_ignore_games_fullscreen = True
+        self.language = ""
         self.download_quiet_minutes = 5
         self.download_quiet_speed_mb = 0.5
         self.download_direction = "in"
@@ -299,6 +308,7 @@ class Config:
                                            "warning_tone", "colored_idle_tray",
                                            "fade_system_volume", "afk_enabled",
                                            "afk_minutes", "afk_mode", "afk_ignore_media",
+                                           "afk_ignore_games_fullscreen", "language",
                                            "download_quiet_minutes",
                                            "download_quiet_speed_mb",
                                            "download_direction",

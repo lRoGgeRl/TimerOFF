@@ -19,6 +19,8 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from config import ActionMode
+from core import i18n
+from core.i18n import tr
 
 PORT_MIN = 1024
 PORT_MAX = 65535
@@ -156,7 +158,7 @@ class _RemoteHandler(BaseHTTPRequestHandler):
             self._send_empty(204)
             return
         if not self._authorized(query):
-            self._send_text("Доступ запрещён: неверный токен пульта", 403)
+            self._send_text(tr("remote.msg.forbidden"), 403)
             return
         if path in ("/", "/index.html"):
             self._send_bytes(
@@ -178,32 +180,32 @@ class _RemoteHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(self._remote.public_state())
             return
-        self._send_text("Не найдено", 404)
+        self._send_text(tr("remote.msg.not_found"), 404)
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         query = self._query()
         if not self._authorized(query):
-            self._send_text("Доступ запрещён: неверный токен пульта", 403)
+            self._send_text(tr("remote.msg.forbidden"), 403)
             return
         if parsed.path != "/api/command":
-            self._send_text("Не найдено", 404)
+            self._send_text(tr("remote.msg.not_found"), 404)
             return
         try:
             length = int(self.headers.get("Content-Length", "0") or "0")
         except ValueError:
             length = 0
         if length <= 0 or length > MAX_BODY_BYTES:
-            self._send_json({"ok": False, "message": "Пустой запрос"}, 400)
+            self._send_json({"ok": False, "message": tr("remote.msg.empty")}, 400)
             return
         try:
             raw = self.rfile.read(length)
             payload = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError, OSError):
-            self._send_json({"ok": False, "message": "Некорректный JSON"}, 400)
+            self._send_json({"ok": False, "message": tr("remote.msg.bad_json")}, 400)
             return
         if not isinstance(payload, dict):
-            self._send_json({"ok": False, "message": "Ожидался объект"}, 400)
+            self._send_json({"ok": False, "message": tr("remote.msg.expected_object")}, 400)
             return
         ok, message = self._remote.handle_command(payload.get("action"), payload)
         self._send_json({"ok": ok, "message": message}, 200 if ok else 400)
@@ -282,7 +284,7 @@ class RemoteServer(QObject):
             except OSError:
                 server = None
         if server is None:
-            raise OSError("Не удалось занять порт для мобильного пульта")
+            raise OSError(tr("remote.port_busy"))
         server.remote = self
         self._server = server
         self._port = int(server.server_address[1])
@@ -346,9 +348,9 @@ class RemoteServer(QObject):
         token = urllib.parse.quote(self.token)
         return json.dumps(
             {
-                "name": "TimerOFF Пульт",
+                "name": tr("remote.manifest.name"),
                 "short_name": "TimerOFF",
-                "description": "Локальный пульт TimerOFF по Wi-Fi",
+                "description": tr("remote.manifest.description"),
                 "start_url": f"/?t={token}",
                 "scope": "/",
                 "display": "standalone",
@@ -371,11 +373,69 @@ class RemoteServer(QObject):
         return _ICON_SVG.replace("__ACCENT__", self._accent())
 
     def page_html(self) -> str:
-        return (
-            _PAGE_HTML.replace("__ACCENT__", self._accent())
-            .replace("__TOKEN_URI__", urllib.parse.quote(self.token))
-            .replace("__TOKEN__", json.dumps(self.token))
-        )
+        lang = i18n.get_language()
+        str_map = {
+            "mode_names": {
+                "shutdown": tr("remote.mode.shutdown"),
+                "sleep": tr("remote.mode.sleep"),
+                "reboot": tr("remote.mode.reboot"),
+            },
+            "state_running": tr("remote.state.running"),
+            "state_waiting": tr("remote.state.waiting"),
+            "state_paused": tr("remote.state.paused"),
+            "btn_pause": tr("remote.btn.pause"),
+            "btn_resume": tr("remote.btn.resume"),
+            "toast_done": tr("remote.toast.done"),
+            "toast_error": tr("remote.toast.error"),
+            "toast_no_connection": tr("remote.toast.no_connection"),
+            "toast_no_response": tr("remote.toast.no_response"),
+            "confirm_stop": tr("remote.confirm.stop"),
+            "download_hint": tr("remote.hint.download"),
+            "waiting": tr("remote.waiting"),
+            "direction_in": tr("remote.direction.in"),
+            "direction_out": tr("remote.direction.out"),
+            "unit_mb_s": tr("units.mb_s"),
+            "unit_mbit_s": tr("units.mbit_s"),
+            "online": tr("remote.online"),
+            "offline": tr("remote.offline"),
+        }
+        replacements = {
+            "{{LANG}}": lang,
+            "{{TITLE}}": tr("remote.title"),
+            "{{BRAND_SUB}}": tr("remote.brand_sub"),
+            "{{ONLINE}}": tr("remote.online"),
+            "{{STATE_WAITING}}": tr("remote.state.waiting"),
+            "{{MODE_NAME_SHUTDOWN}}": tr("remote.mode.shutdown"),
+            "{{PAUSE_BTN}}": tr("remote.btn.pause"),
+            "{{STOP_BTN}}": tr("remote.btn.stop"),
+            "{{SECTION_MODE}}": tr("remote.section.mode"),
+            "{{MODE_BTN_SHUTDOWN}}": tr("remote.mode_btn.shutdown"),
+            "{{MODE_BTN_SLEEP}}": tr("remote.mode_btn.sleep"),
+            "{{MODE_BTN_REBOOT}}": tr("remote.mode_btn.reboot"),
+            "{{SECTION_TIMER}}": tr("remote.section.timer"),
+            "{{ADD15}}": tr("remote.add15"),
+            "{{ADD30}}": tr("remote.add30"),
+            "{{ADD60}}": tr("remote.add60"),
+            "{{MINUTES_LABEL}}": tr("remote.label.minutes"),
+            "{{UNIT_MIN}}": tr("remote.unit.min"),
+            "{{START_BTN}}": tr("remote.btn.start"),
+            "{{HINT_PRESETS}}": tr("remote.hint.presets"),
+            "{{SECTION_VOLUME}}": tr("remote.section.volume"),
+            "{{VOLUME_LABEL}}": tr("remote.label.volume"),
+            "{{SECTION_SCREEN}}": tr("remote.section.screen"),
+            "{{SCREEN_BTN}}": tr("remote.btn.screen_off"),
+            "{{HINT_SCREEN}}": tr("remote.hint.screen"),
+            "{{SECTION_DOWNLOAD}}": tr("remote.section.download"),
+            "{{HINT_DOWNLOAD}}": tr("remote.hint.download"),
+            "__STR_JSON__": json.dumps(str_map, ensure_ascii=False),
+            "__ACCENT__": self._accent(),
+            "__TOKEN_URI__": urllib.parse.quote(self.token),
+            "__TOKEN__": json.dumps(self.token),
+        }
+        html = _PAGE_HTML
+        for token, value in replacements.items():
+            html = html.replace(token, value)
+        return html
 
     def _accent(self) -> str:
         accent = str(self.snapshot().get("accent") or "#58A6FF")
@@ -396,58 +456,58 @@ class RemoteServer(QObject):
     def handle_command(self, action: object, payload: dict[str, object]) -> tuple[bool, str]:
         """Проверяет команду из JSON и ставит её в очередь главного потока."""
         if not isinstance(action, str):
-            return False, "Не указано действие"
+            return False, tr("remote.msg.need_action")
         if action == "start":
             minutes = _read_int(payload.get("minutes"), 1, 1440)
             if minutes is None:
-                return False, "Минуты: от 1 до 1440"
+                return False, tr("remote.msg.minutes_range")
             mode = payload.get("mode")
             if isinstance(mode, str):
                 try:
                     self.mode_requested.emit(ActionMode(mode))
                 except ValueError:
-                    return False, "Неизвестный режим"
+                    return False, tr("remote.msg.unknown_mode")
             self.start_requested.emit(minutes * 60)
-            return True, f"Таймер запущен на {minutes} мин"
+            return True, tr("remote.msg.started", minutes=minutes)
         if action == "add_time":
             minutes = _read_int(payload.get("minutes"), 1, 1440)
             if minutes is None:
-                return False, "Минуты: от 1 до 1440"
+                return False, tr("remote.msg.minutes_range")
             self.add_time_requested.emit(minutes * 60)
-            return True, f"Добавлено {minutes} мин"
+            return True, tr("remote.msg.added", minutes=minutes)
         if action == "toggle_pause":
             if not bool(self.snapshot().get("active")):
-                return False, "Таймер не запущен"
+                return False, tr("remote.msg.not_running")
             self.pause_toggle_requested.emit()
-            return True, "Пауза переключена"
+            return True, tr("remote.msg.pause_toggled")
         if action == "cancel":
             self.cancel_requested.emit()
-            return True, "Таймер остановлен"
+            return True, tr("remote.msg.stopped")
         if action == "set_mode":
             mode = payload.get("mode")
             if not isinstance(mode, str):
-                return False, "Не указан режим"
+                return False, tr("remote.msg.need_mode")
             try:
                 self.mode_requested.emit(ActionMode(mode))
             except ValueError:
-                return False, "Неизвестный режим"
-            return True, "Режим изменён"
+                return False, tr("remote.msg.unknown_mode")
+            return True, tr("remote.msg.mode_changed")
         if action == "set_volume":
             volume = _read_int(payload.get("value"), 0, 100)
             if volume is None:
-                return False, "Громкость: от 0 до 100"
+                return False, tr("remote.msg.volume_range")
             self.volume_requested.emit(volume)
-            return True, f"Громкость {volume}%"
+            return True, tr("remote.msg.volume_set", volume=volume)
         if action == "turn_off_monitors":
             self.turn_off_monitors_requested.emit()
-            return True, "Экраны выключены"
+            return True, tr("remote.msg.screens_off")
         if action == "download_toggle":
             enabled = _read_bool(payload.get("enabled"))
             if enabled is None:
-                return False, "Ожидалось включение или выключение"
+                return False, tr("remote.msg.need_bool")
             self.download_toggle_requested.emit(enabled)
-            return True, "Ожидание загрузки включено" if enabled else "Ожидание выключено"
-        return False, "Неизвестное действие"
+            return True, tr("remote.msg.download_on") if enabled else tr("remote.msg.download_off")
+        return False, tr("remote.msg.unknown_action")
 
 
 _ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -459,7 +519,7 @@ _ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 </svg>"""
 
 _PAGE_HTML = r"""<!DOCTYPE html>
-<html lang="ru">
+<html lang="{{LANG}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -468,7 +528,7 @@ _PAGE_HTML = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="TimerOFF">
-<title>TimerOFF Пульт</title>
+<title>{{TITLE}}</title>
 <link rel="manifest" href="/manifest.json?t=__TOKEN_URI__">
 <link rel="icon" type="image/svg+xml" href="/icon.svg?t=__TOKEN_URI__">
 <link rel="apple-touch-icon" href="/icon.svg?t=__TOKEN_URI__">
@@ -553,68 +613,68 @@ input[type="range"] { width: 100%; margin: 14px 0 2px; accent-color: var(--accen
 <body>
 <div class="app">
   <header>
-    <div class="brand"><span class="mark">&#9719;</span>TimerOFF<span class="sub">пульт</span></div>
-    <div class="head-right"><span id="net" class="net online">&#9679; В сети</span><span id="clock" class="clock">--:--</span></div>
+    <div class="brand"><span class="mark">&#9719;</span>TimerOFF<span class="sub">{{BRAND_SUB}}</span></div>
+    <div class="head-right"><span id="net" class="net online">{{ONLINE}}</span><span id="clock" class="clock">--:--</span></div>
   </header>
 
   <section class="hero">
     <div class="hero-top">
-      <span id="stateLabel" class="state">Ожидание</span>
-      <span id="modeLabel" class="mode-name">Выключение</span>
+      <span id="stateLabel" class="state">{{STATE_WAITING}}</span>
+      <span id="modeLabel" class="mode-name">{{MODE_NAME_SHUTDOWN}}</span>
     </div>
     <div id="time" class="time">00:00:00</div>
     <div class="progress"><span id="bar"></span></div>
     <div class="hero-actions">
-      <button id="pauseBtn" class="btn primary" disabled>&#10074;&#10074; Пауза</button>
-      <button id="stopBtn" class="btn danger" disabled>&#9632; Стоп</button>
+      <button id="pauseBtn" class="btn primary" disabled>{{PAUSE_BTN}}</button>
+      <button id="stopBtn" class="btn danger" disabled>{{STOP_BTN}}</button>
     </div>
   </section>
 
   <section class="card">
-    <h2>Режим</h2>
+    <h2>{{SECTION_MODE}}</h2>
     <div class="mode" id="modeGroup">
-      <button data-mode="shutdown">Выключить</button>
-      <button data-mode="sleep">Сон</button>
-      <button data-mode="reboot">Перезагрузка</button>
+      <button data-mode="shutdown">{{MODE_BTN_SHUTDOWN}}</button>
+      <button data-mode="sleep">{{MODE_BTN_SLEEP}}</button>
+      <button data-mode="reboot">{{MODE_BTN_REBOOT}}</button>
     </div>
   </section>
 
   <section class="card">
-    <h2>Таймер</h2>
+    <h2>{{SECTION_TIMER}}</h2>
     <div class="presets">
-      <button data-add="15">+15 мин</button>
-      <button data-add="30">+30 мин</button>
-      <button data-add="60">+60 мин</button>
+      <button data-add="15">{{ADD15}}</button>
+      <button data-add="30">{{ADD30}}</button>
+      <button data-add="60">{{ADD60}}</button>
     </div>
     <div class="custom">
-      <input id="minutes" type="number" min="1" max="1440" inputmode="numeric" value="30" aria-label="Минуты">
-      <span>мин</span>
-      <button id="startBtn" class="btn primary">Запустить</button>
+      <input id="minutes" type="number" min="1" max="1440" inputmode="numeric" value="30" aria-label="{{MINUTES_LABEL}}">
+      <span>{{UNIT_MIN}}</span>
+      <button id="startBtn" class="btn primary">{{START_BTN}}</button>
     </div>
-    <p class="hint">Пресеты добавляют время к текущему таймеру или запускают новый.</p>
+    <p class="hint">{{HINT_PRESETS}}</p>
   </section>
 
   <section class="card">
-    <div class="vol-head"><h2>Громкость</h2><span id="volLabel">--</span></div>
-    <input id="volume" type="range" min="0" max="100" step="1" value="50" aria-label="Громкость">
+    <div class="vol-head"><h2>{{SECTION_VOLUME}}</h2><span id="volLabel">--</span></div>
+    <input id="volume" type="range" min="0" max="100" step="1" value="50" aria-label="{{VOLUME_LABEL}}">
   </section>
 
   <section class="card">
-    <h2>Экран</h2>
-    <button id="screenBtn" class="btn">Погасить экраны</button>
-    <p class="hint">Мониторы проснутся от движения мыши или нажатия клавиши.</p>
+    <h2>{{SECTION_SCREEN}}</h2>
+    <button id="screenBtn" class="btn">{{SCREEN_BTN}}</button>
+    <p class="hint">{{HINT_SCREEN}}</p>
   </section>
 
   <section class="card">
-    <div class="row"><h2>Докачать и выключить</h2><label class="switch"><input id="download" type="checkbox"><span></span></label></div>
-    <p id="downloadHint" class="hint">Ждёт тишины сети и диска, затем запускает выбранное действие.</p>
+    <div class="row"><h2>{{SECTION_DOWNLOAD}}</h2><label class="switch"><input id="download" type="checkbox"><span></span></label></div>
+    <p id="downloadHint" class="hint">{{HINT_DOWNLOAD}}</p>
   </section>
 
   <div id="toast" class="toast"></div>
 </div>
 <script>
 const TOKEN = __TOKEN__;
-const MODE_NAMES = { shutdown: "Выключение", sleep: "Сон", reboot: "Перезагрузка" };
+const STR = __STR_JSON__;
 let token = TOKEN;
 let state = { active: false, paused: false, remaining: 0, total: 0, mode: "shutdown", volume: null, download: false, mbps: 0, download_direction: "in" };
 let draggingVolume = false;
@@ -652,7 +712,7 @@ function formatTime(total) {
 
 function setOnline(online) {
   const net = $("net");
-  net.textContent = online ? "\u25CF В сети" : "\u25CF Нет связи";
+  net.textContent = online ? STR.online : STR.offline;
   net.className = "net " + (online ? "online" : "offline");
 }
 
@@ -699,13 +759,13 @@ async function command(action, extra, quiet) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const data = await response.json().catch(() => ({ ok: false, message: "Нет ответа" }));
-    if (!quiet) showToast(data.message || (data.ok ? "Готово" : "Ошибка"), !!data.ok);
+    const data = await response.json().catch(() => ({ ok: false, message: STR.toast_no_response }));
+    if (!quiet) showToast(data.message || (data.ok ? STR.toast_done : STR.toast_error), !!data.ok);
     if (data.ok) fetchState();
     return !!data.ok;
   } catch (error) {
     setOnline(false);
-    if (!quiet) showToast("Нет связи с ПК", false);
+    if (!quiet) showToast(STR.toast_no_connection, false);
     return false;
   }
 }
@@ -719,17 +779,17 @@ function render(next) {
 
   $("time").textContent = formatTime(active ? remaining : 0);
   const label = $("stateLabel");
-  label.textContent = active ? (paused ? "Пауза" : "Таймер идёт") : "Ожидание";
+  label.textContent = active ? (paused ? STR.state_paused : STR.state_running) : STR.state_waiting;
   label.className = "state" + (active ? (paused ? " paused" : " live") : "");
   $("bar").style.width = active && total > 0
     ? Math.max(0, Math.min(100, remaining / total * 100)).toFixed(2) + "%"
     : "0%";
   $("pauseBtn").disabled = !active;
-  $("pauseBtn").textContent = paused ? "\u25B6 Продолжить" : "\u275A\u275A Пауза";
+  $("pauseBtn").textContent = paused ? STR.btn_resume : STR.btn_pause;
   $("stopBtn").disabled = !active;
 
-  const mode = MODE_NAMES[state.mode] ? state.mode : "shutdown";
-  $("modeLabel").textContent = MODE_NAMES[mode];
+  const mode = STR.mode_names[state.mode] ? state.mode : "shutdown";
+  $("modeLabel").textContent = STR.mode_names[mode];
   document.querySelectorAll("#modeGroup button").forEach((button) => {
     button.classList.toggle("active", button.dataset.mode === mode);
   });
@@ -745,11 +805,11 @@ function render(next) {
   if (state.download) {
     const mbps = Math.max(0, Number(state.mbps) || 0);
     const megabytes = mbps < 1 ? mbps.toFixed(2) : mbps.toFixed(1);
-    const direction = state.download_direction === "out" ? "выгрузку" : "загрузку";
-    $("downloadHint").textContent =
-      "Жду " + direction + " • " + megabytes + " МБ/с · " + (mbps * 8).toFixed(1) + " Мбит/с";
+    const direction = state.download_direction === "out" ? STR.direction_out : STR.direction_in;
+    const speedText = megabytes + " " + STR.unit_mb_s + " · " + (mbps * 8).toFixed(1) + " " + STR.unit_mbit_s;
+    $("downloadHint").textContent = STR.waiting.replace("{direction}", direction).replace("{speed}", speedText);
   } else {
-    $("downloadHint").textContent = "Ждёт тишины сети и диска, затем запускает выбранное действие.";
+    $("downloadHint").textContent = STR.download_hint;
   }
 }
 
@@ -766,7 +826,7 @@ function sendVolume() {
 
 $("pauseBtn").addEventListener("click", () => command("toggle_pause"));
 $("stopBtn").addEventListener("click", () => {
-  if (state.active && !confirm("Остановить таймер на ПК?")) return;
+  if (state.active && !confirm(STR.confirm_stop)) return;
   command("cancel");
 });
 $("startBtn").addEventListener("click", () => {

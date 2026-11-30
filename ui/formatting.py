@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from core.i18n import tr
+
 
 def _clamp_seconds(seconds: int | float) -> int:
     return max(0, int(seconds))
@@ -39,10 +41,10 @@ def format_speed_dual(mbps: float) -> str:
         value = 0.0
     megabytes = f"{value:.2f}" if value < 1.0 else f"{value:.1f}"
     megabits = value * 8
-    return f"{megabytes} МБ/с · {megabits:.1f} Мбит/с"
+    return f"{megabytes} {tr('units.mb_s')} · {megabits:.1f} {tr('units.mbit_s')}"
 
 
 def waiting_text(direction: str, mbps: float) -> str:
     """Строка ожидания сети с учётом профиля скачивания или выгрузки."""
-    word = "выгрузку" if direction == "out" else "загрузку"
-    return f"Жду {word} • {format_speed_dual(mbps)}"
+    direction_word = tr("direction.out") if direction == "out" else tr("direction.in")
+    return tr("download.waiting", direction=direction_word, speed=format_speed_dual(mbps))

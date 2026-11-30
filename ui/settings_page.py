@@ -36,15 +36,17 @@ from config import (
     Config,
     Hotkey,
 )
+from core import i18n
 from core.chime import custom_wav_path
+from core.i18n import tr
 from core.power_manager import PowerManager
 from ui import styles
 from ui.formatting import waiting_text
 from ui.widgets import (
-    TONE_CHOICES,
     ColorSwatch,
     DirectionPill,
     HotkeyRecorder,
+    LanguagePill,
     MinutesField,
     MinutesInput,
     ModePill,
@@ -57,6 +59,7 @@ from ui.widgets import (
     ToneChip,
     WaitLimitPill,
     _hotkey_notice_text,
+    tone_options,
 )
 
 SETTINGS_ERROR_MS = 3200
@@ -81,6 +84,7 @@ class SettingsPage(QWidget):
     hotkey_recorded = pyqtSignal(object)
     hotkey_recording_changed = pyqtSignal(bool)
     focus_suppression_changed = pyqtSignal(bool)
+    language_changed = pyqtSignal(str)
 
     def __init__(
         self,
@@ -99,6 +103,7 @@ class SettingsPage(QWidget):
         self._download_mbps = 0.0
         self._download_quiet_elapsed = 0
         self._download_disk_available = True
+        self._retranslate_jobs: list = []
 
         self._settings_error_timer = QTimer(self)
         self._settings_error_timer.setSingleShot(True)
@@ -138,7 +143,14 @@ class SettingsPage(QWidget):
         layout.setContentsMargins(2, 0, 6, 0)
         layout.setSpacing(6)
 
-        layout.addWidget(self._section_label("ГЛОБАЛЬНЫЙ ХОТКЕЙ"))
+        self._language_pill = LanguagePill(
+            self._config.language or i18n.get_language()
+        )
+        self._language_pill.value_changed.connect(self._on_language_changed)
+        layout.addWidget(self._setting_row("settings.language", self._language_pill))
+        layout.addWidget(self._divider())
+
+        layout.addWidget(self._section_label("settings.section.hotkey"))
 
         self._recorder = HotkeyRecorder(self._config.hotkey)
         self._recorder.recorded.connect(self.hotkey_recorded.emit)
@@ -155,7 +167,7 @@ class SettingsPage(QWidget):
         self._reset_hotkey.setFixedSize(34, 34)
         self._reset_hotkey.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._reset_hotkey.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._reset_hotkey.setToolTip("Вернуть Alt + S по умолчанию")
+        self._reset_hotkey.setToolTip(tr("settings.hotkey_reset_tip"))
         self._reset_hotkey.clicked.connect(self._on_hotkey_reset)
         hotkey_row.addWidget(self._reset_hotkey, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(hotkey_row)
@@ -166,55 +178,64 @@ class SettingsPage(QWidget):
         self._settings_error.hide()
         layout.addWidget(self._settings_error)
 
-        layout.addWidget(self._section_label("ЦВЕТОВОЙ АКЦЕНТ"))
+        layout.addWidget(self._divider())
+        layout.addWidget(self._section_label("settings.section.theme"))
         layout.addLayout(self._build_swatch_row())
 
         layout.addWidget(self._divider())
-        layout.addWidget(self._section_label("ПОВЕДЕНИЕ"))
+        layout.addWidget(self._section_label("settings.section.behavior"))
 
         self._autostart_toggle = ToggleSwitch(self._config.autostart)
         self._autostart_toggle.toggled.connect(self._on_autostart_toggled)
-        layout.addWidget(self._setting_row("Автозапуск вместе с Windows", self._autostart_toggle))
+        layout.addWidget(self._setting_row("settings.autostart", self._autostart_toggle))
 
         self._focus_toggle = ToggleSwitch(self._config.hide_on_focus_loss)
         self._focus_toggle.toggled.connect(self._on_focus_toggled)
-        layout.addWidget(self._setting_row("Скрывать при клике мимо", self._focus_toggle))
+        layout.addWidget(self._setting_row("settings.hide_on_focus_loss", self._focus_toggle))
 
         self._after_start_toggle = ToggleSwitch(self._config.hide_after_start)
         self._after_start_toggle.toggled.connect(self._on_after_start_toggled)
-        layout.addWidget(self._setting_row("Сворачивать после запуска", self._after_start_toggle))
+        layout.addWidget(self._setting_row("settings.hide_after_start", self._after_start_toggle))
 
         self._colored_tray_toggle = ToggleSwitch(self._config.colored_idle_tray)
         self._colored_tray_toggle.toggled.connect(self._on_colored_tray_toggled)
-        layout.addWidget(self._setting_row("Цветная иконка в ожидании", self._colored_tray_toggle))
+        layout.addWidget(self._setting_row("settings.colored_tray", self._colored_tray_toggle))
 
         self._fade_volume_toggle = ToggleSwitch(self._config.fade_system_volume)
         self._fade_volume_toggle.toggled.connect(self._on_fade_volume_toggled)
-        layout.addWidget(self._setting_row("Плавное затихание звука ПК", self._fade_volume_toggle))
+        layout.addWidget(self._setting_row("settings.fade_volume", self._fade_volume_toggle))
 
         layout.addWidget(self._divider())
-        layout.addWidget(self._section_label("AFK-РЕЖИМ (БЕЗДЕЙСТВИЕ)"))
+        layout.addWidget(self._section_label("settings.section.afk"))
 
         self._afk_toggle = ToggleSwitch(self._config.afk_enabled)
         self._afk_toggle.toggled.connect(self._on_afk_toggled)
-        layout.addWidget(self._setting_row("Автоотключение при простое", self._afk_toggle))
+        layout.addWidget(self._setting_row("settings.afk_enabled", self._afk_toggle))
 
         self._afk_minutes = MinutesInput(self._config.afk_minutes)
         self._afk_minutes.value_changed.connect(self._on_afk_minutes_changed)
-        layout.addWidget(self._setting_row("Ждать бездействия", self._afk_minutes))
+        layout.addWidget(self._setting_row("settings.afk_minutes", self._afk_minutes))
 
         self._afk_mode_pill = ModePill()
-        self._afk_mode_pill.setToolTip("Действие при длительном простое")
+        self._afk_mode_pill.setToolTip(tr("settings.afk_mode_tip"))
         self._afk_mode_pill.set_mode(self._config.afk_mode, animate=False)
         self._afk_mode_pill.value_changed.connect(self._on_afk_mode_changed)
-        layout.addWidget(self._setting_row("Действие при AFK", self._afk_mode_pill))
+        layout.addWidget(self._setting_row("settings.afk_mode", self._afk_mode_pill))
 
         self._afk_media_toggle = ToggleSwitch(self._config.afk_ignore_media)
         self._afk_media_toggle.toggled.connect(self._on_afk_media_toggled)
-        layout.addWidget(self._setting_row("Не считать AFK, пока играет звук", self._afk_media_toggle))
+        layout.addWidget(self._setting_row("settings.afk_media", self._afk_media_toggle))
+
+        self._afk_games_toggle = ToggleSwitch(self._config.afk_ignore_games_fullscreen)
+        self._afk_games_toggle.toggled.connect(self._on_afk_games_toggled)
+        layout.addWidget(self._setting_row(
+            "settings.afk_games",
+            self._afk_games_toggle,
+            "settings.afk_games_tip",
+        ))
 
         layout.addWidget(self._divider())
-        layout.addWidget(self._section_label("ДОКАЧАТЬ И ВЫКЛЮЧИТЬ"))
+        layout.addWidget(self._section_label("settings.section.download"))
 
         download_section = QWidget()
         download_section.setObjectName("downloadSection")
@@ -225,49 +246,44 @@ class SettingsPage(QWidget):
         download_layout.setContentsMargins(0, 0, 0, 8)
         download_layout.setSpacing(6)
 
-        self._download_toggle = QPushButton("Запустить ожидание")
+        self._download_toggle = QPushButton(tr("settings.download_start"))
         self._download_toggle.setObjectName("downloadToggle")
         self._download_toggle.setCheckable(True)
         self._download_toggle.setFixedHeight(30)
         self._download_toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._download_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._download_toggle.setToolTip(
-            "Ждёт, пока сеть и диск замолчат, затем запускает выбранное действие"
-        )
+        self._download_toggle.setToolTip(tr("settings.download_tip"))
         self._download_toggle.clicked.connect(self._on_download_toggle_clicked)
-        download_layout.addWidget(self._setting_row("Ждать завершения загрузки", self._download_toggle))
+        download_layout.addWidget(self._setting_row("settings.download_wait", self._download_toggle))
 
         self._download_direction_pill = DirectionPill(self._config.download_direction)
         self._download_direction_pill.value_changed.connect(
             self._on_download_direction_changed
         )
-        download_layout.addWidget(self._setting_row("Профиль", self._download_direction_pill))
+        download_layout.addWidget(self._setting_row("settings.download_profile", self._download_direction_pill))
 
         self._download_speed = SpeedInput(self._config.download_quiet_speed_mb)
         self._download_speed.value_changed.connect(self._on_download_speed_changed)
         download_layout.addWidget(self._setting_row(
-            "Считать тишиной ниже",
+            "settings.download_quiet_below",
             self._download_speed,
-            "Скорость ниже этого порога считается простоем. Для медленных раздач "
-            "уменьшите до 0.05–0.10 МБ/с",
+            "settings.download_quiet_below_tip",
         ))
 
         self._download_sustain = SustainPill(self._config.download_sustain_seconds)
         self._download_sustain.value_changed.connect(self._on_download_sustain_changed)
         download_layout.addWidget(self._setting_row(
-            "Фильтр всплесков",
+            "settings.download_burst_filter",
             self._download_sustain,
-            "Игнорирует короткие фоновые скачки сети (Steam, чаты): чтобы сбросить "
-            "таймер тишины, трафик должен держаться хотя бы половину этого окна",
+            "settings.download_burst_filter_tip",
         ))
 
         self._download_minutes = MinutesInput(self._config.download_quiet_minutes)
         self._download_minutes.value_changed.connect(self._on_download_minutes_changed)
         download_layout.addWidget(self._setting_row(
-            "Ждать без трафика",
+            "settings.download_quiet_duration",
             self._download_minutes,
-            "Сколько минут подряд должна держаться тишина, прежде чем появится "
-            "60-секундное окно выключения",
+            "settings.download_quiet_duration_tip",
         ))
 
         self._download_wait_limit = WaitLimitPill(self._config.download_wait_limit_minutes)
@@ -275,38 +291,32 @@ class SettingsPage(QWidget):
             self._on_download_wait_limit_changed
         )
         download_layout.addWidget(self._setting_row(
-            "Лимит ожидания",
+            "settings.download_wait_limit",
             self._download_wait_limit,
-            "Страховка: принудительно запустить 60-секундное предупреждение, если "
-            "загрузка не завершилась за выбранное время",
+            "settings.download_wait_limit_tip",
         ))
 
-        self._download_status = QLabel("Не отслеживается")
+        self._download_status = QLabel(tr("settings.download_idle"))
         self._download_status.setObjectName("downloadStatus")
         self._download_status.setWordWrap(False)
         download_layout.addWidget(self._download_status)
 
-        download_hint = QLabel(
-            "Скачивание ↓ следит только за входящим потоком (скачивание игр, файлов, "
-            "обновлений), Выгрузка ↑ - за отправкой файлов в сеть (в облачное "
-            "хранилище, на YouTube). При обрыве интернета ПК также засчитает "
-            "завершение загрузки."
-        )
-        download_hint.setObjectName("downloadDisclaimer")
-        download_hint.setWordWrap(True)
-        download_hint.setSizePolicy(
+        self._download_hint = QLabel(tr("settings.download_hint"))
+        self._download_hint.setObjectName("downloadDisclaimer")
+        self._download_hint.setWordWrap(True)
+        self._download_hint.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
         )
-        download_layout.addWidget(download_hint)
+        download_layout.addWidget(self._download_hint)
 
         layout.addWidget(download_section)
 
         layout.addWidget(self._divider())
-        layout.addWidget(self._section_label("МОБИЛЬНЫЙ ПУЛЬТ (WI-FI)"))
+        layout.addWidget(self._section_label("settings.section.remote"))
 
         self._remote_toggle = ToggleSwitch(self._config.remote_enabled)
         self._remote_toggle.toggled.connect(self._on_remote_toggled)
-        layout.addWidget(self._setting_row("Пульт в локальной сети", self._remote_toggle))
+        layout.addWidget(self._setting_row("settings.remote_enabled", self._remote_toggle))
 
         self._remote_card = QFrame()
         self._remote_card.setObjectName("remoteCard")
@@ -319,7 +329,7 @@ class SettingsPage(QWidget):
         self._remote_qr = QrCodeWidget()
         remote_layout.addWidget(self._remote_qr, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._remote_status = QLabel("Пульт выключен")
+        self._remote_status = QLabel(tr("settings.remote_off"))
         self._remote_status.setObjectName("remoteStatus")
         self._remote_status.setWordWrap(True)
         self._remote_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -337,7 +347,7 @@ class SettingsPage(QWidget):
         remote_buttons = QHBoxLayout()
         remote_buttons.setContentsMargins(0, 0, 0, 0)
         remote_buttons.setSpacing(6)
-        self._remote_copy_btn = QPushButton("Копировать ссылку")
+        self._remote_copy_btn = QPushButton(tr("settings.remote_copy"))
         self._remote_copy_btn.setObjectName("remoteAction")
         self._remote_copy_btn.setFixedHeight(30)
         self._remote_copy_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -349,33 +359,30 @@ class SettingsPage(QWidget):
         self._remote_reset_btn.setFixedSize(34, 30)
         self._remote_reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._remote_reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._remote_reset_btn.setToolTip("Перевыпустить ключ доступа")
+        self._remote_reset_btn.setToolTip(tr("settings.remote_reset_tip"))
         self._remote_reset_btn.setEnabled(False)
         self._remote_reset_btn.clicked.connect(self._on_remote_reset)
         remote_buttons.addWidget(self._remote_copy_btn, 1)
         remote_buttons.addWidget(self._remote_reset_btn, 0)
         remote_layout.addLayout(remote_buttons)
 
-        remote_hint = QLabel(
-            "Телефон и ПК должны быть в одной Wi-Fi сети. При первом подключении "
-            "разрешите TimerOFF доступ в брандмауэре Windows для частных сетей."
-        )
-        remote_hint.setObjectName("remoteHint")
-        remote_hint.setWordWrap(True)
-        remote_layout.addWidget(remote_hint)
+        self._remote_hint = QLabel(tr("settings.remote_hint"))
+        self._remote_hint.setObjectName("remoteHint")
+        self._remote_hint.setWordWrap(True)
+        remote_layout.addWidget(self._remote_hint)
 
         layout.addWidget(self._remote_card)
 
         layout.addWidget(self._divider())
-        layout.addWidget(self._section_label("УВЕДОМЛЕНИЯ"))
+        layout.addWidget(self._section_label("settings.section.notifications"))
 
         self._threshold_pill = ThresholdPill(self._config.warning_seconds)
         self._threshold_pill.value_changed.connect(self._on_threshold_changed)
-        layout.addWidget(self._setting_row("Предупреждение до конца", self._threshold_pill))
+        layout.addWidget(self._setting_row("settings.warning_threshold", self._threshold_pill))
 
         self._sound_toggle = ToggleSwitch(self._config.warning_sound)
         self._sound_toggle.toggled.connect(self._on_sound_toggled)
-        sound_row = self._setting_row("Звук уведомления", self._sound_toggle)
+        sound_row = self._setting_row("settings.warning_sound", self._sound_toggle)
 
         self._tone_buttons: dict[str, ToneChip] = {}
         sound_layout = sound_row.layout()
@@ -387,15 +394,17 @@ class SettingsPage(QWidget):
         tone_layout.setContentsMargins(0, 0, 0, 0)
         tone_layout.setSpacing(4)
 
-        for tone, tooltip in TONE_CHOICES:
-            chip = ToneChip(tone, tooltip)
+        for tone, tooltip in tone_options():
+            chip = ToneChip(tone, tooltip, tooltip_key=f"tone.{tone}")
             chip.clicked.connect(
                 lambda _checked=False, value=tone: self._on_tone_selected(value)
             )
             self._tone_buttons[tone] = chip
             tone_layout.addWidget(chip)
 
-        self._upload_button = ToneChip("", "Загрузить свой WAV-файл", icon="upload")
+        self._upload_button = ToneChip(
+            "", tr("settings.upload_tip"), tooltip_key="settings.upload_tip", icon="upload"
+        )
         self._upload_button.clicked.connect(
             lambda _checked=False: self._on_upload_clicked()
         )
@@ -418,15 +427,14 @@ class SettingsPage(QWidget):
         divider.setFixedHeight(1)
         return divider
 
-    @staticmethod
-    def _section_label(text: str) -> QLabel:
-        label = QLabel(text)
+    def _section_label(self, key: str) -> QLabel:
+        label = QLabel(tr(key))
         label.setObjectName("settingsSection")
+        self._retranslate_jobs.append(lambda: label.setText(tr(key)))
         return label
 
-    @staticmethod
     def _setting_row(
-        text: str, toggle: QWidget, tooltip: str | None = None
+        self, key: str, toggle: QWidget, tooltip_key: str | None = None
     ) -> QWidget:
         row = QWidget()
         row.setObjectName("settingsRow")
@@ -434,17 +442,28 @@ class SettingsPage(QWidget):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(2, 0, 2, 0)
         layout.setSpacing(10)
-        label = QLabel(text)
+        label = QLabel(tr(key))
         label.setObjectName("settingLabel")
-        if tooltip:
-            row.setToolTip(tooltip)
-            label.setToolTip(tooltip)
-            toggle.setToolTip(tooltip)
-            for field in toggle.findChildren(QLineEdit):
-                field.setToolTip(tooltip)
+        if tooltip_key:
+            self._apply_row_tooltip(row, label, toggle, tooltip_key)
+            self._retranslate_jobs.append(
+                lambda: self._apply_row_tooltip(row, label, toggle, tooltip_key)
+            )
         layout.addWidget(label, 1)
         layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._retranslate_jobs.append(lambda: label.setText(tr(key)))
         return row
+
+    @staticmethod
+    def _apply_row_tooltip(
+        row: QWidget, label: QLabel, toggle: QWidget, tooltip_key: str
+    ) -> None:
+        text = tr(tooltip_key)
+        row.setToolTip(text)
+        label.setToolTip(text)
+        toggle.setToolTip(text)
+        for field in toggle.findChildren(QLineEdit):
+            field.setToolTip(text)
 
     def _build_swatch_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -504,6 +523,12 @@ class SettingsPage(QWidget):
         self._afk_minutes.set_value(self._config.afk_minutes)
         self._afk_mode_pill.set_mode(self._config.afk_mode, animate=False)
         self._afk_media_toggle.set_checked(self._config.afk_ignore_media, animate=False)
+        self._afk_games_toggle.set_checked(
+            self._config.afk_ignore_games_fullscreen, animate=False
+        )
+        self._language_pill.set_value(
+            self._config.language or i18n.get_language(), animate=False
+        )
         self._download_minutes.set_value(self._config.download_quiet_minutes)
         self._download_direction_pill.set_value(
             self._config.download_direction, animate=False
@@ -566,9 +591,23 @@ class SettingsPage(QWidget):
         self._config.save()
         self.afk_settings_changed.emit()
 
+    def _on_afk_games_toggled(self, checked: bool) -> None:
+        self._config.afk_ignore_games_fullscreen = checked
+        self._config.save()
+        self.afk_settings_changed.emit()
+
+    def _on_language_changed(self, language: object) -> None:
+        value = str(language)
+        if value not in i18n.LANGUAGES:
+            return
+        if self._config.language != value:
+            self._config.language = value
+            self._config.save()
+        self.language_changed.emit(value)
+
     def _on_download_toggle_clicked(self, checked: bool) -> None:
         self._download_toggle.setText(
-            "Остановить ожидание" if checked else "Запустить ожидание"
+            tr("settings.download_stop") if checked else tr("settings.download_start")
         )
         self.download_mode_changed.emit(checked)
 
@@ -623,9 +662,13 @@ class SettingsPage(QWidget):
     def _download_status_tooltip(self, disk_available: bool) -> str:
         """Поясняет, какой поток и что ещё отслеживает ожидание."""
         if not disk_available:
-            return "Диск недоступен без прав администратора: отслеживается только сеть"
-        flow = "исходящий" if self._config.download_direction == "out" else "входящий"
-        return f"Отслеживается {flow} сетевой поток и активность диска"
+            return tr("settings.download_disk_tip")
+        flow = (
+            tr("settings.flow_out")
+            if self._config.download_direction == "out"
+            else tr("settings.flow_in")
+        )
+        return tr("settings.download_flow_tip", flow=flow)
 
     def _refresh_download_status(self) -> None:
         if self._download_active:
@@ -644,7 +687,7 @@ class SettingsPage(QWidget):
         if self._download_toggle.isChecked() != active:
             self._download_toggle.setChecked(active)
         self._download_toggle.setText(
-            "Остановить ожидание" if active else "Запустить ожидание"
+            tr("settings.download_stop") if active else tr("settings.download_start")
         )
         if active:
             self._download_status.setText(self._download_status_text())
@@ -652,7 +695,7 @@ class SettingsPage(QWidget):
                 self._download_status_tooltip(self._download_disk_available)
             )
         else:
-            self._download_status.setText("Не отслеживается")
+            self._download_status.setText(tr("settings.download_idle"))
             self._download_status.setToolTip("")
         if self._download_status.property("active") != active:
             self._download_status.setProperty("active", active)
@@ -671,11 +714,12 @@ class SettingsPage(QWidget):
         elapsed = min(self._download_quiet_elapsed, total)
         speed = self._config.download_quiet_speed_mb
         if self._download_mbps >= speed:
-            quiet_text = "идёт передача"
+            quiet_text = tr("settings.download_transfer")
         else:
-            quiet_text = (
-                f"тишина {elapsed // 60:02d}:{elapsed % 60:02d} / "
-                f"{total // 60:02d}:{total % 60:02d}"
+            quiet_text = tr(
+                "settings.download_quiet_line",
+                elapsed=f"{elapsed // 60:02d}:{elapsed % 60:02d}",
+                total=f"{total // 60:02d}:{total % 60:02d}",
             )
         text = f"{self._download_status_text()} • {quiet_text}"
         self._download_status.setText(text)
@@ -685,7 +729,7 @@ class SettingsPage(QWidget):
         self._config.remote_enabled = checked
         self._config.save()
         if checked:
-            self._remote_status.setText("Запускаю пульт…")
+            self._remote_status.setText(tr("settings.remote_starting"))
             self._remote_url_label.setText("")
             self._animate_remote_card(True)
             self._arm_remote_focus_guard()
@@ -694,7 +738,7 @@ class SettingsPage(QWidget):
             self._remote_qr.set_data("")
             self._remote_url = ""
             self._remote_running = False
-            self._remote_status.setText("Пульт выключен")
+            self._remote_status.setText(tr("settings.remote_off"))
             self._remote_url_label.setText("")
             self._remote_url_label.setToolTip("")
             self._remote_copy_btn.setEnabled(False)
@@ -714,7 +758,7 @@ class SettingsPage(QWidget):
         self._remote_toggle.set_checked(bool(self._config.remote_enabled), animate=False)
         if self._remote_running:
             self._remote_qr.set_data(url)
-            self._remote_status.setText("Наведите камеру телефона на QR-код")
+            self._remote_status.setText(tr("settings.remote_scan"))
             address = url.split("?", 1)[0]
             self._remote_url_label.setText(address)
             self._remote_url_label.setToolTip(url)
@@ -726,8 +770,8 @@ class SettingsPage(QWidget):
             return
         self._remote_qr.set_data("")
         self._remote_status.setText(
-            "Не удалось запустить пульт — проверьте порт"
-            if self._config.remote_enabled else "Пульт выключен"
+            tr("settings.remote_failed")
+            if self._config.remote_enabled else tr("settings.remote_off")
         )
         self._remote_url_label.setText("")
         self._remote_url_label.setToolTip("")
@@ -801,12 +845,12 @@ class SettingsPage(QWidget):
             return
         self._arm_remote_focus_guard()
         QApplication.clipboard().setText(self._remote_url)
-        self._remote_copy_btn.setText("Скопировано")
+        self._remote_copy_btn.setText(tr("settings.remote_copied"))
         QTimer.singleShot(1600, self._restore_remote_copy_label)
 
     def _restore_remote_copy_label(self) -> None:
         try:
-            self._remote_copy_btn.setText("Копировать ссылку")
+            self._remote_copy_btn.setText(tr("settings.remote_copy"))
         except RuntimeError:
             pass
 
@@ -831,7 +875,7 @@ class SettingsPage(QWidget):
     def _on_upload_right_clicked(self) -> None:
         """ПКМ по «Upload» проигрывает уже загруженный custom.wav без диалога."""
         if not custom_wav_path().exists():
-            self._show_settings_error("Сначала загрузите WAV-файл")
+            self._show_settings_error(tr("settings.upload_missing"))
             return
         self._activate_custom()
 
@@ -848,7 +892,7 @@ class SettingsPage(QWidget):
         try:
             source, _filter = QFileDialog.getOpenFileName(
                 self,
-                "Выберите WAV-файл",
+                tr("settings.upload_dialog_title"),
                 str(custom_wav_path().parent),
                 "WAV Audio (*.wav)",
             )
@@ -863,7 +907,7 @@ class SettingsPage(QWidget):
             if Path(source).resolve() != target.resolve():
                 shutil.copyfile(source, target)
         except (OSError, shutil.Error):
-            self._show_settings_error("Не удалось загрузить WAV-файл")
+            self._show_settings_error(tr("settings.upload_failed"))
             return
 
         self._config.warning_tone = "custom"
@@ -884,12 +928,10 @@ class SettingsPage(QWidget):
         path = custom_wav_path()
         if self._config.warning_tone == "custom" and path.exists():
             self._upload_button.setToolTip(
-                f"{path.name} — клик, чтобы заменить · ПКМ — прослушать"
+                tr("settings.upload_active_tip", name=path.name)
             )
         else:
-            self._upload_button.setToolTip(
-                "Загрузить свой WAV-файл · ПКМ — прослушать загруженный"
-            )
+            self._upload_button.setToolTip(tr("settings.upload_idle_tip"))
 
     def _on_threshold_changed(self, seconds: object) -> None:
         value = int(seconds)
@@ -923,10 +965,62 @@ class SettingsPage(QWidget):
             self._sound_toggle,
             self._afk_toggle,
             self._afk_media_toggle,
+            self._afk_games_toggle,
         ):
             toggle.update()
         for chip in (*self._tone_buttons.values(), self._upload_button):
             chip.update()
+
+    def retranslate(self) -> None:
+        """Переводит все статические и динамические подписи после смены языка."""
+        for job in self._retranslate_jobs:
+            job()
+        self._language_pill.retranslate()
+        self._recorder.retranslate()
+        for pill in (
+            self._threshold_pill,
+            self._afk_mode_pill,
+            self._download_direction_pill,
+            self._download_sustain,
+            self._download_wait_limit,
+        ):
+            pill.retranslate()
+        self._afk_mode_pill.setToolTip(tr("settings.afk_mode_tip"))
+        self._afk_minutes.retranslate()
+        self._download_minutes.retranslate()
+        self._download_speed.retranslate()
+        for swatch in self._swatches.values():
+            swatch.retranslate()
+        for chip in self._tone_buttons.values():
+            chip.retranslate()
+        self._upload_button.retranslate()
+        self._update_tone_buttons()
+        self._download_hint.setText(tr("settings.download_hint"))
+        self._remote_hint.setText(tr("settings.remote_hint"))
+        self._download_toggle.setText(
+            tr("settings.download_stop")
+            if self._download_active
+            else tr("settings.download_start")
+        )
+        self._download_toggle.setToolTip(tr("settings.download_tip"))
+        if self._download_active:
+            self.set_download_stats(
+                self._download_mbps,
+                self._download_quiet_elapsed,
+                self._download_disk_available,
+            )
+        else:
+            self._download_status.setText(tr("settings.download_idle"))
+            self._download_status.setToolTip("")
+        self._remote_copy_btn.setText(tr("settings.remote_copy"))
+        self._remote_reset_btn.setToolTip(tr("settings.remote_reset_tip"))
+        if self._remote_running:
+            self._remote_status.setText(tr("settings.remote_scan"))
+        elif self._config.remote_enabled:
+            self._remote_status.setText(tr("settings.remote_starting"))
+        else:
+            self._remote_status.setText(tr("settings.remote_off"))
+        self._reset_hotkey.setToolTip(tr("settings.hotkey_reset_tip"))
 
     def refresh(self) -> None:
         """Синхронизирует переключатели с конфигом при открытии экрана."""

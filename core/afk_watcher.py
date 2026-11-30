@@ -17,6 +17,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 import core.volume_fader as volume_fader
 from config import ActionMode, Config
+from core.activity_guard import ActivityGuard
 from core.power_manager import PowerManager, reboot_system, shutdown_system, sleep_system
 
 POLL_INTERVAL_MS = 2500
@@ -220,6 +221,7 @@ class AfkWatcher(QObject):
         super().__init__(parent)
         self._config = config
         self._power = power
+        self._guard = ActivityGuard()
         self._eligible_since: float | None = None
         self._warning_active = False
         self._last_sound = -AUDIO_GRACE_SECONDS - 1.0
@@ -260,6 +262,15 @@ class AfkWatcher(QObject):
             self._last_sound = now
         return now - self._last_sound < AUDIO_GRACE_SECONDS
 
+    def _guarded_now(self) -> bool:
+        """True, если геймпад или полноэкранное приложение считаются активностью."""
+        if not bool(getattr(self._config, "afk_ignore_games_fullscreen", True)):
+            return False
+        try:
+            return self._guard.is_active()
+        except (OSError, ValueError, AttributeError):
+            return False
+
     def _poll(self) -> None:
         now = time.monotonic()
         was_media_active = self._media_active
@@ -270,16 +281,17 @@ class AfkWatcher(QObject):
         power_busy = self._power.is_active or self._power.is_paused
         os_idle = idle_seconds()
         active_input = os_idle < ACTIVITY_IDLE_SECONDS
+        activity = active_input or self._guarded_now()
 
-        if self._fired and not active_input:
+        if self._fired and not activity:
             return
-        if self._fired and active_input:
+        if self._fired and activity:
             self._fired = False
 
         if not afk_enabled or power_busy:
             self._reset_wait()
             return
-        if active_input:
+        if activity:
             self._reset_wait()
             return
 
@@ -340,11 +352,11 @@ class AfkWatcher(QObject):
         self.dismissed.emit()
 
     def _check_activity(self) -> None:
-        """Пока висит AFK-тост, любое движение отменяет действие почти мгновенно."""
+        """Пока висит AFK-тост, движение или страж активности отменяет действие почти мгновенно."""
         if not self._warning_active:
             self._fast_activity.stop()
             return
-        if idle_seconds() < ACTIVITY_IDLE_SECONDS:
+        if idle_seconds() < ACTIVITY_IDLE_SECONDS or self._guarded_now():
             self._reset_wait()
 
     def _fire(self) -> None:

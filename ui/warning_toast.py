@@ -23,9 +23,11 @@ from PyQt6.QtWidgets import (
 )
 
 from config import ActionMode
+from core.i18n import tr
 from core.power_manager import DEFAULT_WARNING_SECONDS, PowerManager
 from ui import styles
 from ui.formatting import format_mmss
+from ui.monitors import active_screen
 
 TOAST_WIDTH = 340
 SCREEN_MARGIN = 24
@@ -33,19 +35,17 @@ EXTEND_SECONDS = 15 * 60
 PROGRESS_TICK_MS = 33
 FADE_IN_MS = 130
 
-MODE_HEADLINES: dict[ActionMode, str] = {
-    ActionMode.SHUTDOWN: "Выключение ПК",
-    ActionMode.SLEEP: "Переход в сон",
-    ActionMode.REBOOT: "Перезагрузка ПК",
+_MODE_HEADLINE_KEYS: dict[ActionMode, str] = {
+    ActionMode.SHUTDOWN: "toast.mode.shutdown",
+    ActionMode.SLEEP: "toast.mode.sleep",
+    ActionMode.REBOOT: "toast.mode.reboot",
 }
 
-AFK_HEADLINES: dict[ActionMode, str] = {
-    ActionMode.SHUTDOWN: "AFK: Выкл",
-    ActionMode.SLEEP: "AFK: Сон",
-    ActionMode.REBOOT: "AFK: Ребут",
+_AFK_HEADLINE_KEYS: dict[ActionMode, str] = {
+    ActionMode.SHUTDOWN: "toast.afk.shutdown",
+    ActionMode.SLEEP: "toast.afk.sleep",
+    ActionMode.REBOOT: "toast.afk.reboot",
 }
-
-AFK_CAPTION = "Из-за простоя · Двиньте мышью или нажмите клавишу — отмена"
 
 
 def _mode_accent(mode: ActionMode) -> QColor:
@@ -224,7 +224,7 @@ class WarningToast(QFrame):
         headline_row.addStretch(1)
         layout.addLayout(headline_row)
 
-        caption = QLabel("Последний шанс продлить или отменить")
+        caption = QLabel(tr("toast.caption"))
         caption.setObjectName("toastCaption")
         self._caption = caption
         layout.addWidget(caption)
@@ -250,13 +250,13 @@ class WarningToast(QFrame):
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(8)
 
-        self._extend_button = QPushButton(f"+{EXTEND_SECONDS // 60} мин")
+        self._extend_button = QPushButton(tr("toast.extend", n=EXTEND_SECONDS // 60))
         self._extend_button.setObjectName("toastPrimary")
         self._extend_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._extend_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._extend_button.clicked.connect(self.extend_requested.emit)
 
-        self._cancel_button = QPushButton("Отмена")
+        self._cancel_button = QPushButton(tr("toast.cancel"))
         self._cancel_button.setObjectName("toastSecondary")
         self._cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -269,22 +269,22 @@ class WarningToast(QFrame):
     def set_mode(self, mode: ActionMode) -> None:
         self._afk = False
         self._apply_mode(mode)
-        self._caption.setText("Последний шанс продлить или отменить")
+        self._caption.setText(tr("toast.caption"))
         self._extend_button.setVisible(True)
 
     def set_afk_mode(self, mode: ActionMode) -> None:
         """Оформление мягкого AFK-отсчёта: без кнопки продления и с подсказкой отмены."""
         self._afk = True
         self._apply_mode(mode)
-        self._caption.setText(AFK_CAPTION)
+        self._caption.setText(tr("toast.afk_caption"))
         self._extend_button.setVisible(False)
 
     def _apply_mode(self, mode: ActionMode) -> None:
         self._mode = mode
         accent = _mode_accent(mode)
         self._card.setStyleSheet(_toast_qss(accent.name()))
-        headlines = AFK_HEADLINES if self._afk else MODE_HEADLINES
-        self._headline.setText(headlines[mode])
+        keys = _AFK_HEADLINE_KEYS if self._afk else _MODE_HEADLINE_KEYS
+        self._headline.setText(tr(keys[mode]))
         self._dot.setStyleSheet(
             f"background-color: rgb({accent.red()}, {accent.green()}, {accent.blue()});"
             " border-radius: 4px;"
@@ -299,6 +299,13 @@ class WarningToast(QFrame):
     def apply_theme(self) -> None:
         """Мгновенно перекрашивает карточку и полосу прогресса после смены палитры."""
         self._apply_mode(self._mode)
+
+    def retranslate(self) -> None:
+        """Обновляет заголовок, подпись и кнопки тоста под текущий язык."""
+        self._apply_mode(self._mode)
+        self._caption.setText(tr("toast.afk_caption") if self._afk else tr("toast.caption"))
+        self._extend_button.setText(tr("toast.extend", n=EXTEND_SECONDS // 60))
+        self._cancel_button.setText(tr("toast.cancel"))
 
     def update_remaining(self, remaining: int, threshold: int) -> None:
         """Оставшееся время и порог тоста: полоса тает от порога к нулю."""
@@ -364,7 +371,7 @@ class WarningToast(QFrame):
         self._fade_in.stop()
 
     def _place_bottom_right(self) -> None:
-        screen = self.screen()
+        screen = active_screen() or self.screen()
         if screen is None:
             return
         area = screen.availableGeometry()

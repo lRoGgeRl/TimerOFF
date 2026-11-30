@@ -9,6 +9,7 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 from config import ActionMode, Config
+from core.i18n import tr
 from core.power_manager import PowerManager
 from ui import styles
 from ui.formatting import format_countdown
@@ -17,16 +18,16 @@ from ui.icon_drawing import draw_stopwatch
 ICON_SIZE = 64
 MIDDLE_CLICK_DEFAULT_MINUTES = 45
 
-MODE_WORDS: dict[ActionMode, str] = {
-    ActionMode.SHUTDOWN: "выключение",
-    ActionMode.SLEEP: "сон",
-    ActionMode.REBOOT: "перезагрузка",
+_MODE_WORD_KEYS: dict[ActionMode, str] = {
+    ActionMode.SHUTDOWN: "tray.mode.shutdown",
+    ActionMode.SLEEP: "tray.mode.sleep",
+    ActionMode.REBOOT: "tray.mode.reboot",
 }
 
-AFK_MODE_WORDS: dict[ActionMode, str] = {
-    ActionMode.SHUTDOWN: "Выкл",
-    ActionMode.SLEEP: "Сон",
-    ActionMode.REBOOT: "Ребут",
+_AFK_MODE_WORD_KEYS: dict[ActionMode, str] = {
+    ActionMode.SHUTDOWN: "tray.word.shutdown",
+    ActionMode.SLEEP: "tray.word.sleep",
+    ActionMode.REBOOT: "tray.word.reboot",
 }
 
 IDLE_COLOR = QColor(240, 246, 252, 235)
@@ -42,9 +43,9 @@ def _mode_accent(mode: ActionMode) -> QColor:
     return styles.shutdown_accent_color()
 
 QUICK_OFFSETS: tuple[tuple[str, int], ...] = (
-    ("+15 минут", 15 * 60),
-    ("+30 минут", 30 * 60),
-    ("+1 час", 60 * 60),
+    ("tray.quick15", 15 * 60),
+    ("tray.quick30", 30 * 60),
+    ("tray.quick60", 60 * 60),
 )
 
 
@@ -72,16 +73,16 @@ class TrayIcon(QSystemTrayIcon):
         self._download_active = False
         self._download_text = ""
 
-        self.setToolTip("TimerOFF — не активен")
+        self.setToolTip(tr("tray.tooltip.idle"))
 
         self._show_callback = on_show
 
         self._menu = QMenu()
-        self._open_action = QAction("Открыть окно", self._menu)
-        self._quick_actions = [QAction(label, self._menu) for label, _ in QUICK_OFFSETS]
-        self._pause_action = QAction("Приостановить", self._menu)
-        self._cancel_action = QAction("Отменить таймер", self._menu)
-        self._quit_action = QAction("Выход", self._menu)
+        self._open_action = QAction(tr("tray.open"), self._menu)
+        self._quick_actions = [QAction(tr(key), self._menu) for key, _ in QUICK_OFFSETS]
+        self._pause_action = QAction(tr("tray.pause"), self._menu)
+        self._cancel_action = QAction(tr("tray.cancel"), self._menu)
+        self._quit_action = QAction(tr("tray.quit"), self._menu)
 
         self._open_action.triggered.connect(on_show)
         for action, (_, seconds) in zip(self._quick_actions, QUICK_OFFSETS):
@@ -168,7 +169,7 @@ class TrayIcon(QSystemTrayIcon):
             self.refresh_idle_status()
 
     def _download_fallback_text(self) -> str:
-        return "Жду выгрузку" if self._config.download_direction == "out" else "Жду загрузку"
+        return tr("tray.download.out") if self._config.download_direction == "out" else tr("tray.download.in")
 
     # --- Динамика ----------------------------------------------------------
     def _on_started(self, seconds: int) -> None:
@@ -205,16 +206,17 @@ class TrayIcon(QSystemTrayIcon):
                     f"TimerOFF — {self._download_text or self._download_fallback_text()}"
                 )
             else:
-                self.setToolTip("TimerOFF — не активен")
+                self.setToolTip(tr("tray.tooltip.idle"))
             return
         if self._download_active:
             self.setToolTip(
                 f"TimerOFF — {self._download_text or self._download_fallback_text()}"
             )
             return
-        mode = AFK_MODE_WORDS.get(self._config.afk_mode, "Сон")
+        afk_mode = self._config.afk_mode
+        mode = tr(_AFK_MODE_WORD_KEYS.get(afk_mode, "tray.word.sleep"))
         self.setToolTip(
-            f"TimerOFF — не активен (AFK: {mode} через {self._config.afk_minutes} мин простоя)"
+            tr("tray.tooltip.idle_afk", mode=mode, minutes=self._config.afk_minutes)
         )
 
     def _on_paused(self, remaining: int) -> None:
@@ -233,18 +235,30 @@ class TrayIcon(QSystemTrayIcon):
             self._apply_icon(active=False)
 
     def _update_tooltip(self, remaining: int) -> None:
-        mode = MODE_WORDS[self._power.mode]
+        mode = tr(_MODE_WORD_KEYS[self._power.mode])
         if self._power.is_paused:
-            self.setToolTip(f"TimerOFF — на паузе ({mode}, {format_countdown(remaining)})")
+            self.setToolTip(tr("tray.tooltip.paused", mode=mode, time=format_countdown(remaining)))
             return
-        self.setToolTip(f"TimerOFF — {mode} через {format_countdown(remaining)}")
+        self.setToolTip(tr("tray.tooltip.active", mode=mode, time=format_countdown(remaining)))
 
     def _sync_actions(self) -> None:
         self._cancel_action.setEnabled(self._active)
         self._pause_action.setEnabled(self._active)
         self._pause_action.setText(
-            "Продолжить" if self._power.is_paused else "Приостановить"
+            tr("tray.resume") if self._power.is_paused else tr("tray.pause")
         )
+
+    def retranslate(self) -> None:
+        """Переустанавливает тексты меню и тултип под текущий язык."""
+        self._open_action.setText(tr("tray.open"))
+        for action, (key, _seconds) in zip(self._quick_actions, QUICK_OFFSETS):
+            action.setText(tr(key))
+        self._quit_action.setText(tr("tray.quit"))
+        self._cancel_action.setText(tr("tray.cancel"))
+        self._sync_actions()
+        self.refresh_idle_status()
+        if self._active:
+            self._update_tooltip(self._power.remaining)
 
     # --- Поведение ---------------------------------------------------------
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:

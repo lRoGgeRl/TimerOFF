@@ -18,6 +18,7 @@ from PyQt6.QtGui import (
     QColor,
     QDoubleValidator,
     QFont,
+    QFontMetrics,
     QIntValidator,
     QKeyEvent,
     QMouseEvent,
@@ -39,6 +40,7 @@ from PyQt6.QtWidgets import (
 )
 
 from config import ActionMode, Hotkey
+from core.i18n import tr
 from core.hotkey_manager import (
     is_modifier_native_vk,
     native_key_to_vk,
@@ -76,27 +78,70 @@ _VK_NAMES: dict[int, str] = {
     0x2C: "PrtSc",
 }
 
-_SWATCH_TITLES: dict[str, str] = {
-    styles.THEME_SYSTEM: "Системный акцент Windows",
-    styles.THEME_BLUE: "Синий",
-    "emerald": "Изумрудный",
-    "violet": "Фиолетовый",
-    "amber": "Янтарный",
-}
-
-WARNING_CHOICES: tuple[tuple[str, int], ...] = (
-    ("Выкл", 0),
-    ("1 мин", 60),
-    ("3 мин", 180),
-    ("5 мин", 300),
-)
-
-TONE_CHOICES: tuple[tuple[str, str], ...] = (
-    ("1", "Вариант 1: Бархатный аккорд"),
-    ("2", "Вариант 2: Маримба"),
-    ("3", "Вариант 3: Капля"),
-)
 TONE_BUTTON_SIZE = 30
+
+
+def mode_options() -> tuple[tuple[str, ActionMode], ...]:
+    """Пункты переключателя режима питания."""
+    return (
+        (tr("mode.shutdown"), ActionMode.SHUTDOWN),
+        (tr("mode.sleep"), ActionMode.SLEEP),
+        (tr("mode.reboot"), ActionMode.REBOOT),
+    )
+
+
+def warning_options() -> tuple[tuple[str, int], ...]:
+    """Пункты порога предупреждения в секундах."""
+    return (
+        (tr("threshold.off"), 0),
+        (tr("threshold.min1"), 60),
+        (tr("threshold.min3"), 180),
+        (tr("threshold.min5"), 300),
+    )
+
+
+def input_mode_options() -> tuple[tuple[str, str], ...]:
+    """Пункты режима ввода: через интервал или ко времени."""
+    return (
+        (tr("input.duration"), "duration"),
+        (tr("input.target"), "target"),
+    )
+
+
+def direction_options() -> tuple[tuple[str, str], ...]:
+    """Пункты профиля докачки: скачивание или выгрузка."""
+    return (
+        (tr("direction.download"), "in"),
+        (tr("direction.upload"), "out"),
+    )
+
+
+def sustain_options() -> tuple[tuple[str, int], ...]:
+    """Пункты окна устойчивости в секундах."""
+    return (
+        (tr("sustain.10"), 10),
+        (tr("sustain.15"), 15),
+        (tr("sustain.30"), 30),
+    )
+
+
+def wait_limit_options() -> tuple[tuple[str, int], ...]:
+    """Пункты предела ожидания в минутах."""
+    return (
+        (tr("waitlimit.off"), 0),
+        (tr("waitlimit.2h"), 120),
+        (tr("waitlimit.4h"), 240),
+        (tr("waitlimit.6h"), 360),
+    )
+
+
+def tone_options() -> tuple[tuple[str, str], ...]:
+    """Пункты пресетов звука: код и локализованная подпись."""
+    return (
+        ("1", tr("tone.1")),
+        ("2", tr("tone.2")),
+        ("3", tr("tone.3")),
+    )
 
 
 def _mode_color(mode: ActionMode) -> QColor:
@@ -127,8 +172,8 @@ def _hotkey_label(hotkey: Hotkey) -> str:
 def _hotkey_notice_text(error: int) -> str:
     """Текст предупреждения о недоступном глобальном хоткее по коду WinAPI."""
     if error == ERROR_HOTKEY_ALREADY_REGISTERED:
-        return "Хоткей занят другой программой — задайте другой в настройках"
-    return "Не удалось включить глобальный хоткей — открывайте окно из трея"
+        return tr("widget.hotkey_notice_busy")
+    return tr("widget.hotkey_notice_failed")
 
 
 class TimeBlock(QFrame):
@@ -268,6 +313,7 @@ class SegmentedPill(QWidget):
     ) -> None:
         super().__init__(parent)
         self._options = options
+        self._width = width
         self._index = 0
         self._thumb_x = float(self.PAD)
         self._segment = (width - self.PAD * 2) / len(options)
@@ -312,6 +358,16 @@ class SegmentedPill(QWidget):
         if changed:
             self.update()
 
+    def set_options(
+        self, options: tuple[tuple[str, object], ...], animate: bool = False
+    ) -> None:
+        """Заменяет подписи сегментов, сохраняя текущее выбранное значение."""
+        current = self.value() if self._options else None
+        self._options = tuple(options)
+        self._segment = (self._width - self.PAD * 2) / len(self._options)
+        self._index = self._index_of(current) if current is not None else 0
+        self.set_value(self.value(), animate)
+
     def accent_color(self) -> QColor:
         """Цвет ползунка; переопределяется переключателем режима."""
         return styles.shutdown_accent_color()
@@ -344,9 +400,20 @@ class SegmentedPill(QWidget):
 
         font = QFont()
         font.setFamilies(styles.UI_FONT_FAMILIES)
-        font.setPixelSize(11)
         font.setWeight(QFont.Weight.DemiBold)
         font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        available = self._segment - self.PAD
+        size = 11
+        while size > 8:
+            font.setPixelSize(size)
+            metrics = QFontMetrics(font)
+            if all(
+                metrics.horizontalAdvance(caption) <= available
+                for caption, _value in self._options
+            ):
+                break
+            size -= 1
+        font.setPixelSize(size)
         painter.setFont(font)
         for index, (caption, _value) in enumerate(self._options):
             active = index == self._index
@@ -360,15 +427,9 @@ class SegmentedPill(QWidget):
 class ModePill(SegmentedPill):
     """Переключатель Выключение | Сон | Перезагрузка."""
 
-    MODE_OPTIONS: tuple[tuple[str, ActionMode], ...] = (
-        ("Выкл", ActionMode.SHUTDOWN),
-        ("Сон", ActionMode.SLEEP),
-        ("Ребут", ActionMode.REBOOT),
-    )
-
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(self.MODE_OPTIONS, 132, parent)
-        self.setToolTip("Tab — переключить режим")
+        super().__init__(mode_options(), 132, parent)
+        self.setToolTip(tr("widget.mode_tip"))
 
     def mode(self) -> ActionMode:
         return self.value()  # type: ignore[return-value]
@@ -379,14 +440,22 @@ class ModePill(SegmentedPill):
     def accent_color(self) -> QColor:
         return _mode_color(self.mode())
 
+    def retranslate(self) -> None:
+        self.set_options(mode_options())
+        self.setToolTip(tr("widget.mode_tip"))
+
 
 class ThresholdPill(SegmentedPill):
     """Порог уведомления: Выкл | 1 мин | 3 мин | 5 мин."""
 
     def __init__(self, seconds: int, parent: QWidget | None = None) -> None:
-        super().__init__(WARNING_CHOICES, 196, parent)
-        self.setToolTip("За сколько до конца показывать предупреждение")
+        super().__init__(warning_options(), 196, parent)
+        self.setToolTip(tr("widget.threshold_tip"))
         self.set_value(seconds, animate=False)
+
+    def retranslate(self) -> None:
+        self.set_options(warning_options())
+        self.setToolTip(tr("widget.threshold_tip"))
 
 
 class MinutesField(QLineEdit):
@@ -405,10 +474,13 @@ class MinutesField(QLineEdit):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setValidator(QIntValidator(self.MIN_MINUTES, self.MAX_MINUTES, self))
         self.setMaxLength(3)
-        self.setToolTip("Введите минуты от 1 до 720 · колесо меняет на 5")
+        self.setToolTip(tr("widget.minutes_tip"))
         self._last_valid = self._clamp(minutes)
         self.setText(str(self._last_valid))
         self.editingFinished.connect(self._commit)
+
+    def retranslate(self) -> None:
+        self.setToolTip(tr("widget.minutes_tip"))
 
     @classmethod
     def _clamp(cls, value: object) -> int:
@@ -477,7 +549,7 @@ class MinutesInput(QWidget):
         self._minus.setFixedSize(26, 30)
         self._minus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._minus.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._minus.setToolTip("Уменьшить: 1 мин, при удержании — до 5 мин")
+        self._minus.setToolTip(tr("widget.minutes_minus_tip"))
         self._prepare_repeat(self._minus, -1)
 
         self._field = MinutesField(minutes)
@@ -487,16 +559,16 @@ class MinutesInput(QWidget):
         self._plus.setFixedSize(26, 30)
         self._plus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._plus.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._plus.setToolTip("Увеличить: 1 мин, при удержании — до 5 мин")
+        self._plus.setToolTip(tr("widget.minutes_plus_tip"))
         self._prepare_repeat(self._plus, 1)
 
-        unit = QLabel("мин")
-        unit.setObjectName("minutesUnit")
+        self._unit = QLabel(tr("widget.unit_min"))
+        self._unit.setObjectName("minutesUnit")
 
         layout.addWidget(self._minus)
         layout.addWidget(self._field)
         layout.addWidget(self._plus)
-        layout.addWidget(unit)
+        layout.addWidget(self._unit)
         self._field.committed.connect(self.value_changed.emit)
 
     def _prepare_repeat(self, button: QPushButton, delta: int) -> None:
@@ -533,6 +605,12 @@ class MinutesInput(QWidget):
     def set_value(self, minutes: int) -> None:
         self._field.set_value(minutes)
 
+    def retranslate(self) -> None:
+        self._minus.setToolTip(tr("widget.minutes_minus_tip"))
+        self._plus.setToolTip(tr("widget.minutes_plus_tip"))
+        self._unit.setText(tr("widget.unit_min"))
+        self._field.retranslate()
+
 
 class InputModePill(SegmentedPill):
     """Компактный переключатель режима ввода: Через | Ко времени."""
@@ -540,14 +618,10 @@ class InputModePill(SegmentedPill):
     TRACK_H = 26
     THUMB_H = 20
     PAD = 3
-    INPUT_OPTIONS: tuple[tuple[str, str], ...] = (
-        ("Через", "duration"),
-        ("Ко времени", "target"),
-    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(self.INPUT_OPTIONS, 176, parent)
-        self.setToolTip("M — переключить режим ввода")
+        super().__init__(input_mode_options(), 176, parent)
+        self.setToolTip(tr("widget.input_tip"))
         self._accent = styles.shutdown_accent_color()
 
     def input_mode(self) -> str:
@@ -562,6 +636,10 @@ class InputModePill(SegmentedPill):
 
     def accent_color(self) -> QColor:
         return self._accent
+
+    def retranslate(self) -> None:
+        self.set_options(input_mode_options())
+        self.setToolTip(tr("widget.input_tip"))
 
 
 class ThinScrollBar(QScrollBar):
@@ -632,6 +710,7 @@ class ToneChip(QPushButton):
         self,
         text: str = "",
         tooltip: str = "",
+        tooltip_key: str | None = None,
         icon: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -643,6 +722,11 @@ class ToneChip(QPushButton):
         self.setToolTip(tooltip)
         self.setProperty("selected", False)
         self._icon = icon
+        self._tooltip_key = tooltip_key
+
+    def retranslate(self) -> None:
+        if self._tooltip_key:
+            self.setToolTip(tr(self._tooltip_key))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.RightButton:
@@ -694,7 +778,10 @@ class GearButton(QWidget):
         self.setFixedSize(26, 26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setToolTip("Настройки (Ctrl + ,)")
+        self.setToolTip(tr("widget.settings_tip"))
+
+    def retranslate(self) -> None:
+        self.setToolTip(tr("widget.settings_tip"))
 
     def set_active(self, active: bool) -> None:
         if self._active != active:
@@ -839,6 +926,9 @@ class QrCodeWidget(QWidget):
                 self._matrix = []
         self.update()
 
+    def retranslate(self) -> None:
+        self.update()
+
     def paintEvent(self, _event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -847,7 +937,7 @@ class QrCodeWidget(QWidget):
         if not size:
             painter.setPen(QColor(styles.TEXT_DIM))
             painter.drawText(
-                self.rect(), Qt.AlignmentFlag.AlignCenter, "QR-код появится\nпосле запуска"
+                self.rect(), Qt.AlignmentFlag.AlignCenter, tr("widget.qr_placeholder")
             )
             painter.end()
             return
@@ -888,7 +978,15 @@ class ColorSwatch(QWidget):
         self.setFixedSize(28, 28)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setToolTip(_SWATCH_TITLES.get(key, key.capitalize()))
+        self.setToolTip(self._title())
+
+    def _title(self) -> str:
+        key = "theme." + self._key
+        text = tr(key)
+        return text if text != key else self._key.capitalize()
+
+    def retranslate(self) -> None:
+        self.setToolTip(self._title())
 
     def set_selected(self, selected: bool) -> None:
         if self._selected != selected:
@@ -968,6 +1066,12 @@ class HotkeyRecorder(QFrame):
         if not self._recording:
             self._label.setText(_hotkey_label(hotkey))
 
+    def retranslate(self) -> None:
+        if self._recording:
+            self._label.setText(tr("widget.record_prompt"))
+        else:
+            self._label.setText(_hotkey_label(self._hotkey))
+
     def is_recording(self) -> bool:
         return self._recording
 
@@ -977,7 +1081,7 @@ class HotkeyRecorder(QFrame):
         self._recording = True
         self.setProperty("recording", True)
         styles.polish(self)
-        self._label.setText("Нажмите сочетание…")
+        self._label.setText(tr("widget.record_prompt"))
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self.grabKeyboard()
         self.recording_changed.emit(True)
@@ -1024,11 +1128,11 @@ class HotkeyRecorder(QFrame):
                            Qt.Key.Key_Alt, Qt.Key.Key_Meta)
             )
             if not modifier_only:
-                self.warning.emit("Эта клавиша не поддерживается")
+                self.warning.emit(tr("widget.record_unsupported"))
             event.accept()
             return
         if not modifiers:
-            self.warning.emit("Добавьте Ctrl, Alt, Shift или Win")
+            self.warning.emit(tr("widget.record_need_modifier"))
             event.accept()
             return
 
@@ -1058,10 +1162,13 @@ class SpeedField(QLineEdit):
         validator.setLocale(QLocale(QLocale.Language.C))
         self.setValidator(validator)
         self.setMaxLength(5)
-        self.setToolTip("Скорость от 0.05 до 50 МБ/с · колесо меняет на 0.1")
+        self.setToolTip(tr("widget.speed_tip"))
         self._last_valid = self._clamp(mbps)
         self.setText(self._format(self._last_valid))
         self.editingFinished.connect(self._commit)
+
+    def retranslate(self) -> None:
+        self.setToolTip(tr("widget.speed_tip"))
 
     @classmethod
     def _clamp(cls, value: object) -> float:
@@ -1119,7 +1226,7 @@ class SpeedInput(QWidget):
         self._minus.setFixedSize(26, 30)
         self._minus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._minus.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._minus.setToolTip("Уменьшить на 0.1 МБ/с")
+        self._minus.setToolTip(tr("widget.speed_minus_tip"))
         self._minus.clicked.connect(lambda: self._field.step(-0.1))
 
         self._field = SpeedField(mbps)
@@ -1129,16 +1236,16 @@ class SpeedInput(QWidget):
         self._plus.setFixedSize(26, 30)
         self._plus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._plus.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._plus.setToolTip("Увеличить на 0.1 МБ/с")
+        self._plus.setToolTip(tr("widget.speed_plus_tip"))
         self._plus.clicked.connect(lambda: self._field.step(0.1))
 
-        unit = QLabel("МБ/с")
-        unit.setObjectName("speedUnit")
+        self._unit = QLabel(tr("units.mb_s"))
+        self._unit.setObjectName("speedUnit")
 
         layout.addWidget(self._minus)
         layout.addWidget(self._field)
         layout.addWidget(self._plus)
-        layout.addWidget(unit)
+        layout.addWidget(self._unit)
         self._field.committed.connect(self.value_changed.emit)
 
     def value(self) -> float:
@@ -1147,56 +1254,82 @@ class SpeedInput(QWidget):
     def set_value(self, mbps: float) -> None:
         self._field.set_value(mbps)
 
+    def retranslate(self) -> None:
+        self._minus.setToolTip(tr("widget.speed_minus_tip"))
+        self._plus.setToolTip(tr("widget.speed_plus_tip"))
+        self._unit.setText(tr("units.mb_s"))
+        self._field.retranslate()
+
 
 class DirectionPill(SegmentedPill):
     """Профиль докачки: Скачивание ↓ | Выгрузка ↑."""
 
-    DIRECTIONS: tuple[tuple[str, str], ...] = (
-        ("Скачивание ↓", "in"),
-        ("Выгрузка ↑", "out"),
-    )
-
     def __init__(self, direction: str = "in", parent: QWidget | None = None) -> None:
-        super().__init__(self.DIRECTIONS, 200, parent)
-        self.setToolTip("Следить за входящим или исходящим трафиком")
+        super().__init__(direction_options(), 200, parent)
+        self.setToolTip(tr("widget.direction_tip"))
         self.set_value(direction, animate=False)
 
     def direction(self) -> str:
         return str(self.value())
 
+    def retranslate(self) -> None:
+        self.set_options(direction_options())
+        self.setToolTip(tr("widget.direction_tip"))
+
 
 class SustainPill(SegmentedPill):
     """Окно устойчивости: 10 | 15 | 30 секунд."""
 
-    WINDOWS: tuple[tuple[str, int], ...] = (
-        ("10 с", 10),
-        ("15 с", 15),
-        ("30 с", 30),
-    )
-
     def __init__(self, seconds: int = 15, parent: QWidget | None = None) -> None:
-        super().__init__(self.WINDOWS, 138, parent)
-        self.setToolTip("Сколько секунд подряд скорость должна держаться ниже порога")
+        super().__init__(sustain_options(), 138, parent)
+        self.setToolTip(tr("widget.sustain_tip"))
         self.set_value(seconds, animate=False)
 
     def seconds(self) -> int:
         return int(self.value())
 
+    def retranslate(self) -> None:
+        self.set_options(sustain_options())
+        self.setToolTip(tr("widget.sustain_tip"))
+
 
 class WaitLimitPill(SegmentedPill):
     """Предел ожидания: Выкл | 2 ч | 4 ч | 6 ч."""
 
-    LIMITS: tuple[tuple[str, int], ...] = (
-        ("Выкл", 0),
-        ("2 ч", 120),
-        ("4 ч", 240),
-        ("6 ч", 360),
-    )
-
     def __init__(self, minutes: int = 0, parent: QWidget | None = None) -> None:
-        super().__init__(self.LIMITS, 196, parent)
-        self.setToolTip("Сколько ждать тишины, прежде чем запустить действие принудительно")
+        super().__init__(wait_limit_options(), 196, parent)
+        self.setToolTip(tr("widget.waitlimit_tip"))
         self.set_value(minutes, animate=False)
 
     def minutes(self) -> int:
         return int(self.value())
+
+    def retranslate(self) -> None:
+        self.set_options(wait_limit_options())
+        self.setToolTip(tr("widget.waitlimit_tip"))
+
+
+class LanguagePill(SegmentedPill):
+    """Переключатель языка интерфейса: RU | EN."""
+
+    def __init__(self, language: str = "ru", parent: QWidget | None = None) -> None:
+        super().__init__(self._options(), 96, parent)
+        self.setToolTip(tr("settings.language"))
+        self.set_value(language, animate=False)
+
+    @staticmethod
+    def _options() -> tuple[tuple[str, str], ...]:
+        return (
+            (tr("language.ru"), "ru"),
+            (tr("language.en"), "en"),
+        )
+
+    def language(self) -> str:
+        return str(self.value())
+
+    def set_language(self, language: str, animate: bool = True) -> None:
+        self.set_value(language, animate)
+
+    def retranslate(self) -> None:
+        self.set_options(LanguagePill._options())
+        self.setToolTip(tr("settings.language"))

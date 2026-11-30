@@ -12,12 +12,14 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from config import ActionMode, Config, Hotkey
+from core import i18n
 from core.afk_watcher import AfkWatcher
 from core.chime import play as play_chime
 from core.download_guard import DownloadGuard
 from core.download_log import DownloadLog
 from core.final_guard import FinalGuard, GuardAction
 from core.hotkey_manager import HotkeyManager, activate_window
+from core.i18n import tr
 from core.paths import APP_NAME, config_path
 from core.power_manager import PowerManager
 from core.remote_server import RemoteServer
@@ -47,7 +49,7 @@ def _install_excepthook() -> None:
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             trace = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
             with log_path.open("a", encoding="utf-8") as stream:
-                stream.write(f"\n[{timestamp}] Необработанное исключение\n{trace}")
+                stream.write(f"\n[{timestamp}] {tr('app.crash_title')}\n{trace}")
         except (OSError, ValueError):
             pass
         try:
@@ -69,6 +71,10 @@ class TimerOFFApp(QApplication):
         self.setFont(styles.base_font())
 
         self._config = Config()
+        if not self._config.language:
+            self._config.language = i18n.detect_system_language()
+            self._config.save()
+        i18n.set_language(self._config.language)
         styles.set_theme(self._config.theme)
         self.setStyleSheet(styles.build_stylesheet())
 
@@ -96,6 +102,7 @@ class TimerOFFApp(QApplication):
         self._window.colored_idle_changed.connect(self._tray.set_colored_idle)
         self._window.fade_system_volume_changed.connect(self._fader.set_enabled)
         self._window.afk_settings_changed.connect(self._on_afk_settings_changed)
+        self._window.language_changed.connect(self._on_language_changed)
 
         self._toast = WarningToast()
         self._power.warning.connect(self._on_warning)
@@ -226,6 +233,18 @@ class TimerOFFApp(QApplication):
         self._window.apply_theme()
         self._tray.apply_theme()
         self._toast.apply_theme()
+
+    def _on_language_changed(self, lang: str) -> None:
+        """Переключает язык на лету: окно, трей и всплывашка перерисовываются."""
+        if lang not in i18n.LANGUAGES:
+            return
+        i18n.set_language(lang)
+        if self._config.language != lang:
+            self._config.language = lang
+            self._config.save()
+        self._window.retranslate()
+        self._tray.retranslate()
+        self._toast.retranslate()
 
     def _show_context_menu(self, position: object) -> None:
         self._window.set_focus_hide_suppressed(True)
@@ -474,7 +493,7 @@ class TimerOFFApp(QApplication):
 
     def _on_action_failed(self, _mode: object = None) -> None:
         """Системная команда не сработала: показываем статус в трее."""
-        self._tray.showMessage("TimerOFF", "Ошибка команды")
+        self._tray.showMessage("TimerOFF", tr("app.action_error"))
 
     def _restore_volume(self, _value: object = None) -> None:
         """Пауза/отмена/+15 минут и завершение возвращают громкость до затухания."""

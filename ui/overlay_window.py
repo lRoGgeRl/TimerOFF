@@ -31,9 +31,12 @@ from PyQt6.QtWidgets import (
 )
 
 from config import ActionMode, Config, Hotkey
+from core import i18n
+from core.i18n import tr
 from core.power_manager import PowerManager
 from ui import styles
 from ui.formatting import format_countdown, format_speed_dual, waiting_text
+from ui.monitors import active_screen
 from ui.settings_page import SettingsPage
 from ui.widgets import (
     ERROR_HOTKEY_ALREADY_REGISTERED,
@@ -85,9 +88,6 @@ def _foreground_window_and_pid() -> tuple[int, int] | None:
         return None
 
 
-HINT_LINE_ONE = "← → разряд · ↑ ↓ шаг · Shift ×5 · 0–9 ввод"
-HINT_LINE_TWO = ("Tab режим · M ко времени · Enter старт · Space пауза · "
-                 "Del стоп · Esc скрыть")
 HINT_FONT_PIXEL_SIZE = 11
 HINT_MIN_SIDE_MARGIN = 20
 
@@ -129,6 +129,7 @@ class OverlayWindow(QWidget):
     download_direction_changed = pyqtSignal(str)
     remote_toggled = pyqtSignal(bool)
     remote_token_reset_requested = pyqtSignal()
+    language_changed = pyqtSignal(str)
 
     def __init__(
         self,
@@ -223,7 +224,18 @@ class OverlayWindow(QWidget):
         self._fade_out_hiding = False
         self.setWindowOpacity(1.0)
 
+    def _center_on_active_screen(self) -> None:
+        """Центрирует карточку в рабочей области активного монитора."""
+        screen = active_screen() or self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        frame = self.frameGeometry()
+        frame.moveCenter(area.center())
+        self.move(frame.topLeft())
+
     def showEvent(self, event: QEvent) -> None:
+        self._center_on_active_screen()
         self._fade_out_hiding = False
         self._fade_out.stop()
         self._fade_in.stop()
@@ -371,6 +383,7 @@ class OverlayWindow(QWidget):
         self._settings_page.remote_token_reset_requested.connect(
             self.remote_token_reset_requested.emit
         )
+        self._settings_page.language_changed.connect(self.language_changed.emit)
         self._settings_page.focus_suppression_changed.connect(
             self.set_focus_hide_suppressed
         )
@@ -424,13 +437,13 @@ class OverlayWindow(QWidget):
         self._action_stack.setObjectName("actionStack")
         self._action_stack.setFixedHeight(34)
 
-        self._start_btn = QPushButton("▶  Запустить")
+        self._start_btn = QPushButton(tr("overlay.btn.start"))
         self._start_btn.setObjectName("actionStart")
         self._start_btn.setFixedHeight(34)
         self._start_btn.setMinimumWidth(190)
         self._start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._start_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._start_btn.setToolTip("Enter — запустить таймер")
+        self._start_btn.setToolTip(tr("overlay.tip.start"))
         self._start_btn.clicked.connect(self._start_timer)
 
         start_page = QWidget()
@@ -438,40 +451,40 @@ class OverlayWindow(QWidget):
         start_layout.setContentsMargins(0, 0, 0, 0)
         start_layout.addWidget(self._start_btn)
 
-        self._pause_btn = QPushButton("❚❚  Пауза")
+        self._pause_btn = QPushButton(tr("overlay.btn.pause"))
         self._pause_btn.setObjectName("actionPause")
         self._pause_btn.setFixedHeight(34)
         self._pause_btn.setMinimumWidth(112)
         self._pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pause_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._pause_btn.setToolTip("Space — пауза")
+        self._pause_btn.setToolTip(tr("overlay.tip.pause"))
         self._pause_btn.clicked.connect(self._on_pause_clicked)
 
-        self._stop_btn = QPushButton("■  Стоп")
+        self._stop_btn = QPushButton(tr("overlay.btn.stop"))
         self._stop_btn.setObjectName("actionStop")
         self._stop_btn.setFixedHeight(34)
         self._stop_btn.setMinimumWidth(84)
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._stop_btn.setToolTip("Del / Backspace — отменить таймер")
+        self._stop_btn.setToolTip(tr("overlay.tip.stop"))
         self._stop_btn.clicked.connect(self._cancel_timer)
 
-        self._restart_btn = QPushButton("▶  Перезапустить")
+        self._restart_btn = QPushButton(tr("overlay.btn.restart"))
         self._restart_btn.setObjectName("actionStart")
         self._restart_btn.setFixedHeight(34)
         self._restart_btn.setMinimumWidth(160)
         self._restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._restart_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._restart_btn.setToolTip("Enter — перезапустить с новым временем")
+        self._restart_btn.setToolTip(tr("overlay.tip.restart"))
         self._restart_btn.clicked.connect(self._start_timer)
 
-        self._edit_cancel_btn = QPushButton("Отмена")
+        self._edit_cancel_btn = QPushButton(tr("overlay.btn.cancel"))
         self._edit_cancel_btn.setObjectName("actionStop")
         self._edit_cancel_btn.setFixedHeight(34)
         self._edit_cancel_btn.setMinimumWidth(84)
         self._edit_cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._edit_cancel_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._edit_cancel_btn.setToolTip("Esc — вернуться к текущему таймеру")
+        self._edit_cancel_btn.setToolTip(tr("overlay.tip.cancel"))
         self._edit_cancel_btn.clicked.connect(self._cancel_edit)
 
         live_page = QWidget()
@@ -508,14 +521,29 @@ class OverlayWindow(QWidget):
         layout.setSpacing(2)
         font = QFont(styles.base_font())
         font.setPixelSize(HINT_FONT_PIXEL_SIZE)
-        for text in (HINT_LINE_ONE, HINT_LINE_TWO):
-            label = QLabel(text)
+        self._hint_label_one = QLabel()
+        self._hint_label_two = QLabel()
+        for label in (self._hint_label_one, self._hint_label_two):
             label.setObjectName("hint")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setFont(font)
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             layout.addWidget(label)
+        self._update_hint()
         return hint_box
+
+    def _input_switch_hint(self) -> str:
+        """Название режима, на который переключит клавиша M."""
+        if self._input_mode == "duration":
+            return tr("overlay.hint.mode_to_target")
+        return tr("overlay.hint.mode_to_duration")
+
+    def _update_hint(self) -> None:
+        """Обновляет строки подсказки под текущий язык и режим ввода."""
+        self._hint_label_one.setText(tr("overlay.hint.one"))
+        self._hint_label_two.setText(
+            tr("overlay.hint.two", input=self._input_switch_hint())
+        )
 
     def _build_header(self) -> QWidget:
         header = QWidget()
@@ -550,7 +578,7 @@ class OverlayWindow(QWidget):
         self._wordmark.setObjectName("brandWordmark")
         self._wordmark.setTextFormat(Qt.TextFormat.RichText)
         self._wordmark.setMaximumWidth(HEADER_WORDMARK_MAX_W)
-        self._wordmark.setToolTip("TimerOFF — настройки")
+        self._wordmark.setToolTip(tr("overlay.tip.wordmark"))
         self._wordmark.clicked.connect(self.open_settings)
         layout.addWidget(self._wordmark, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -608,8 +636,8 @@ class OverlayWindow(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
 
-        self._hours_block = TimeBlock("hours", "ЧАСЫ")
-        self._minutes_block = TimeBlock("minutes", "МИНУТЫ")
+        self._hours_block = TimeBlock("hours", tr("overlay.caption.hours"))
+        self._minutes_block = TimeBlock("minutes", tr("overlay.caption.minutes"))
         self._hours_label = self._hours_block.value_label
         self._minutes_label = self._minutes_block.value_label
 
@@ -687,11 +715,12 @@ class OverlayWindow(QWidget):
         total = max(1, self._config.download_quiet_minutes * 60)
         elapsed = min(self._download_quiet_elapsed, total)
         if self._download_mbps >= self._config.download_quiet_speed_mb:
-            quiet_text = "идёт передача"
+            quiet_text = tr("overlay.download.transfer")
         else:
-            quiet_text = (
-                f"тишина {elapsed // 60:02d}:{elapsed % 60:02d} / "
-                f"{total // 60:02d}:{total % 60:02d}"
+            quiet_text = tr(
+                "overlay.download.quiet",
+                elapsed=f"{elapsed // 60:02d}:{elapsed % 60:02d}",
+                total=f"{total // 60:02d}:{total % 60:02d}",
             )
         return f"{base} · {quiet_text}"
 
@@ -728,7 +757,29 @@ class OverlayWindow(QWidget):
         self._update_wordmark()
         self._settings_page.apply_theme()
 
-
+    def retranslate(self) -> None:
+        """Перерисовывает все подписи и подсказки окна под текущий язык."""
+        self._start_btn.setText(tr("overlay.btn.start"))
+        self._start_btn.setToolTip(tr("overlay.tip.start"))
+        self._stop_btn.setText(tr("overlay.btn.stop"))
+        self._stop_btn.setToolTip(tr("overlay.tip.stop"))
+        self._restart_btn.setText(tr("overlay.btn.restart"))
+        self._restart_btn.setToolTip(tr("overlay.tip.restart"))
+        self._edit_cancel_btn.setText(tr("overlay.btn.cancel"))
+        self._edit_cancel_btn.setToolTip(tr("overlay.tip.cancel"))
+        self._pause_btn.setToolTip(tr("overlay.tip.pause"))
+        self._update_hint()
+        self._wordmark.setToolTip(tr("overlay.tip.wordmark"))
+        self._mode_pill.retranslate()
+        self._input_mode_pill.retranslate()
+        self._settings_page.retranslate()
+        if self._board_mode == "live":
+            self._render_live(self._power.remaining)
+        else:
+            self._render_edit()
+        self._update_actions()
+        self._update_hotkey_badge()
+        self._update_status()
 
     # --- Связь с PowerManager ----------------------------------------------
     def _connect_power(self) -> None:
@@ -745,7 +796,7 @@ class OverlayWindow(QWidget):
         self._action_error = False
         self._render_live(seconds)
         self._update_actions()
-        self._flash_status("Запущен", active=True, duration=FLASH_DURATION_MS)
+        self._flash_status(tr("overlay.flash.started"), active=True, duration=FLASH_DURATION_MS)
         if self._config.hide_after_start:
             self._fade_out_and_hide()
 
@@ -770,22 +821,22 @@ class OverlayWindow(QWidget):
         self._action_error = False
         self._return_to_input()
         self._update_actions()
-        self._flash_status("Отменён", active=False, duration=FLASH_DURATION_MS)
+        self._flash_status(tr("overlay.flash.cancelled"), active=False, duration=FLASH_DURATION_MS)
 
     def _on_paused(self, remaining: int) -> None:
         self._sync_live_board(remaining)
-        self._flash_status("Пауза", active=True, duration=FLASH_DURATION_MS)
+        self._flash_status(tr("overlay.status.paused"), active=True, duration=FLASH_DURATION_MS)
 
     def _on_resumed(self, remaining: int) -> None:
         self._sync_live_board(remaining)
-        self._flash_status("Продолжен", active=True, duration=FLASH_DURATION_MS)
+        self._flash_status(tr("overlay.flash.resumed"), active=True, duration=FLASH_DURATION_MS)
 
     def _on_finished(self) -> None:
         failed = self._action_error
         self._action_error = False
         self._return_to_input()
         self._update_actions()
-        text = "Ошибка команды" if failed else "Время вышло"
+        text = tr("overlay.status.command_error") if failed else tr("overlay.status.time_up")
         duration = FAILED_FLASH_MS if failed else FLASH_DURATION_MS
         self._flash_status(text, active=False, duration=duration)
 
@@ -815,6 +866,8 @@ class OverlayWindow(QWidget):
             self._input_mode_pill.set_input_mode(
                 self._input_mode, animate=animate and self.isVisible()
             )
+        if hasattr(self, "_hint_label_two"):
+            self._update_hint()
         if self._board_mode == "edit":
             self._render_edit()
 
@@ -852,8 +905,8 @@ class OverlayWindow(QWidget):
                 )
         self._hours_block.set_value(f"{self._hours:02d}")
         self._minutes_block.set_value(f"{self._minutes:02d}")
-        self._hours_block.set_caption("ЧАСЫ")
-        self._minutes_block.set_caption("МИНУТЫ")
+        self._hours_block.set_caption(tr("overlay.caption.hours"))
+        self._minutes_block.set_caption(tr("overlay.caption.minutes"))
         self._hours_block.set_live(False)
         self._minutes_block.set_live(False)
         self._refresh_active_block()
@@ -868,10 +921,10 @@ class OverlayWindow(QWidget):
         hours, minutes, seconds_text = format_countdown(seconds).split(":")
         if hours != "00":
             first, second = hours, minutes
-            captions = ("ЧАСЫ", "МИНУТЫ")
+            captions = (tr("overlay.caption.hours"), tr("overlay.caption.minutes"))
         else:
             first, second = minutes, seconds_text
-            captions = ("МИНУТЫ", "СЕКУНДЫ")
+            captions = (tr("overlay.caption.minutes"), tr("overlay.caption.seconds"))
 
         self._hours_block.set_value(first)
         self._minutes_block.set_value(second)
@@ -933,19 +986,20 @@ class OverlayWindow(QWidget):
     def _update_status(self) -> None:
         """Лаконичный статус без дублирования цифр живого отсчёта."""
         if self._action_error:
-            self._set_status("Ошибка команды", active=False)
+            self._set_status(tr("overlay.status.command_error"), active=False)
         elif self._is_hotkey_unavailable():
-            text = ("Хоткей занят" if self._hotkey_error == ERROR_HOTKEY_ALREADY_REGISTERED
-                    else "Хоткей недоступен")
+            text = (tr("overlay.status.hotkey_busy")
+                    if self._hotkey_error == ERROR_HOTKEY_ALREADY_REGISTERED
+                    else tr("overlay.status.hotkey_unavailable"))
             self._set_status(text, active=False)
         elif self._power.is_active:
-            text = "Пауза" if self._power.is_paused else "Активен"
+            text = tr("overlay.status.paused") if self._power.is_paused else tr("overlay.status.active")
             self._set_status(text, active=True)
         elif self._download_active:
             self._set_status(format_speed_dual(self._download_mbps), active=True)
             self._status_label.setToolTip(self._download_status_text())
         else:
-            self._set_status("Не активен", active=False)
+            self._set_status(tr("overlay.status.inactive"), active=False)
         self._update_actions()
 
     def _update_actions(self) -> None:
@@ -962,7 +1016,7 @@ class OverlayWindow(QWidget):
             index = 0
         self._action_stack.setCurrentIndex(index)
         paused = self._power.is_paused
-        text = "▶  Продолжить" if paused else "❚❚  Пауза"
+        text = tr("overlay.btn.resume") if paused else tr("overlay.btn.pause")
         if self._pause_btn.text() != text:
             self._pause_btn.setText(text)
         if self._pause_btn.property("paused") != paused:
@@ -992,13 +1046,13 @@ class OverlayWindow(QWidget):
         danger = self._is_hotkey_unavailable()
         if danger:
             tip = (
-                "Хоткей занят другой программой — нажмите, чтобы изменить"
+                tr("overlay.tip.hotkey_busy")
                 if self._hotkey_error == ERROR_HOTKEY_ALREADY_REGISTERED
-                else "Глобальный хоткей недоступен — нажмите, чтобы изменить"
+                else tr("overlay.tip.hotkey_unavailable")
             )
         else:
             readable = (self._hotkey_label or "ALT + S").upper()
-            tip = f"Хоткей: {readable} — нажмите, чтобы изменить"
+            tip = tr("overlay.tip.hotkey", hotkey=readable)
         self._brand_label.setToolTip(tip)
         if self._brand_label.property("danger") != danger:
             self._brand_label.setProperty("danger", danger)
@@ -1046,7 +1100,7 @@ class OverlayWindow(QWidget):
             self._select_block("minutes")
         elif key == Qt.Key.Key_Tab:
             self._on_mode_toggle()
-        elif key == Qt.Key.Key_M:
+        elif self._is_m_key(event):
             self._toggle_input_mode()
         elif key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
             self._enter_edit_mode()
@@ -1072,6 +1126,14 @@ class OverlayWindow(QWidget):
             super().keyPressEvent(event)
             return
         event.accept()
+
+    @staticmethod
+    def _is_m_key(event: QKeyEvent) -> bool:
+        """Клавиша M: сверяем и по VK, чтобы срабатывало в русской раскладке (ь)."""
+        return (
+            event.key() == Qt.Key.Key_M
+            or event.nativeVirtualKey() == Qt.Key.Key_M.value
+        )
 
     @staticmethod
     def _is_digit_event(event: QKeyEvent) -> bool:
@@ -1160,7 +1222,7 @@ class OverlayWindow(QWidget):
             else self._hours * 3600 + self._minutes * 60
         )
         if seconds <= 0:
-            self._flash_status("Задайте время", active=False, duration=1200)
+            self._flash_status(tr("overlay.flash.set_time"), active=False, duration=1200)
             return
 
         self._store_input_values()
@@ -1172,7 +1234,7 @@ class OverlayWindow(QWidget):
         self._digit_buffer = ""
 
         if not self._power.schedule(seconds, self._power.mode):
-            self._flash_status("Не удалось", active=False, duration=1500)
+            self._flash_status(tr("overlay.flash.failed"), active=False, duration=1500)
 
     def focus_time_input(self) -> None:
         """Показывает актуальное табло и ставит фокус клавиатуры."""
@@ -1193,10 +1255,10 @@ class OverlayWindow(QWidget):
         self._digit_buffer = ""
         if not self._power.is_active:
             self._return_to_input()
-            self._flash_status("Не активен", active=False, duration=900)
+            self._flash_status(tr("overlay.status.inactive"), active=False, duration=900)
             return
         if not self._power.cancel():
-            self._flash_status("Не удалось", active=False, duration=1500)
+            self._flash_status(tr("overlay.flash.failed"), active=False, duration=1500)
             return
         self._return_to_input()
 
